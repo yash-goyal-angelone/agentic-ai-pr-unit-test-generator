@@ -1,0 +1,63 @@
+{
+    "number": 456,
+    "url": "https://api.github.com/repos/angel-one/amx-core/pulls/456",
+    "html_url": "https://github.com/angel-one/amx-core/pull/456",
+    "title": "feat: Add order validation improvements",
+    "body": "This PR adds improved validation for order quantities and prices.\n\n## Changes\n- Added ValidateOrderQuantity function\n- Added ValidateOrderPrice function\n- Improved error messages",
+    "state": "open",
+    "user": {
+        "login": "developer123",
+        "id": 12345
+    },
+    "head": {
+        "ref": "feature/order-validation",
+        "sha": "abc123def456"
+    },
+    "base": {
+        "ref": "main",
+        "sha": "def456abc123"
+    },
+    "created_at": "2024-01-15T10:00:00Z",
+    "updated_at": "2024-01-15T12:00:00Z",
+    "files": [
+        {
+            "filename": "orders/validation.go",
+            "status": "added",
+            "additions": 85,
+            "deletions": 0,
+            "patch": "@@ -0,0 +1,85 @@\n+package orders\n+\n+import (\n+\t\"errors\"\n+\t\"fmt\"\n+)\n+\n+// ValidateOrderQuantity validates the order quantity\n+func ValidateOrderQuantity(quantity int64, maxQty int64) error {\n+\tif quantity <= 0 {\n+\t\treturn errors.New(\"quantity must be greater than zero\")\n+\t}\n+\tif quantity > maxQty {\n+\t\treturn fmt.Errorf(\"quantity %d exceeds maximum allowed %d\", quantity, maxQty)\n+\t}\n+\treturn nil\n+}\n+\n+// ValidateOrderPrice validates the order price\n+func ValidateOrderPrice(price float64, minPrice, maxPrice float64) error {\n+\tif price <= 0 {\n+\t\treturn errors.New(\"price must be greater than zero\")\n+\t}\n+\tif price < minPrice {\n+\t\treturn fmt.Errorf(\"price %.2f is below minimum %.2f\", price, minPrice)\n+\t}\n+\tif price > maxPrice {\n+\t\treturn fmt.Errorf(\"price %.2f exceeds maximum %.2f\", price, maxPrice)\n+\t}\n+\treturn nil\n+}"
+        },
+        {
+            "filename": "orders/helper.go",
+            "status": "modified",
+            "additions": 15,
+            "deletions": 5,
+            "patch": "@@ -25,10 +25,20 @@ func FormatOrderID(id string) string {\n \tif id == \"\" {\n \t\treturn \"\"\n \t}\n-\treturn id\n+\treturn strings.ToUpper(strings.TrimSpace(id))\n+}\n+\n+// ValidateOrderID checks if the order ID is valid\n+func ValidateOrderID(id string) error {\n+\tif id == \"\" {\n+\t\treturn errors.New(\"order ID cannot be empty\")\n+\t}\n+\tif len(id) > 50 {\n+\t\treturn errors.New(\"order ID too long\")\n+\t}\n+\treturn nil\n }"
+        }
+    ],
+    "commits": [
+        {
+            "sha": "abc123",
+            "commit": {
+                "message": "feat: add order quantity validation",
+                "author": {
+                    "name": "Developer",
+                    "email": "dev@example.com",
+                    "date": "2024-01-15T10:30:00Z"
+                }
+            }
+        },
+        {
+            "sha": "def456",
+            "commit": {
+                "message": "feat: add order price validation",
+                "author": {
+                    "name": "Developer",
+                    "email": "dev@example.com",
+                    "date": "2024-01-15T11:00:00Z"
+                }
+            }
+        }
+    ]
+}
+

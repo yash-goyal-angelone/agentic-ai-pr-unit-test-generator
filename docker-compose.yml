@@ -1,0 +1,69 @@
+version: '3.8'
+
+services:
+  auto-test-generator:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: auto-test-generator
+    ports:
+      - "8080:8080"
+    environment:
+      # GitHub Configuration
+      - GITHUB_TOKEN=${GITHUB_TOKEN}
+      - GITHUB_REPO_OWNER=${GITHUB_REPO_OWNER:-angel-one}
+      - GITHUB_REPO_NAME=${GITHUB_REPO_NAME:-amx-core}
+      
+      # Pragya LLM Configuration
+      - PRAGYA_LLM_BASE_URL=${PRAGYA_LLM_BASE_URL:-http://10.5.80.177:4000/v1}
+      - PRAGYA_LLM_API_KEY=${PRAGYA_LLM_API_KEY}
+      - PRAGYA_LLM_MODEL=${PRAGYA_LLM_MODEL:-openai-gpt-oss-120b-1-0}
+      
+      # Slack Configuration
+      - SLACK_SIGNING_SECRET=${SLACK_SIGNING_SECRET}
+      - SLACK_BOT_TOKEN=${SLACK_BOT_TOKEN}
+      
+      # RAG Configuration
+      - CHROMA_PERSIST_DIRECTORY=/app/chroma_db
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-all-MiniLM-L6-v2}
+      
+      # Repository Path (mounted volume)
+      - REPO_PATH=/app/repos/amx-core
+      
+      # Server Configuration
+      - SERVER_HOST=0.0.0.0
+      - SERVER_PORT=8080
+      
+      # Agent Configuration
+      - MAX_ERROR_RETRIES=3
+      - TEST_EXECUTION_TIMEOUT=120
+      - TEST_PASS_THRESHOLD=${TEST_PASS_THRESHOLD:-75}
+      
+      # Logging
+      - LOG_LEVEL=INFO
+      - LOG_FORMAT=json
+    volumes:
+      # Persist ChromaDB
+      - chroma_data:/app/chroma_db
+      # Mount repository (for local development)
+      - ${REPO_PATH:-./repos}:/app/repos/amx-core:rw
+      # Git configuration
+      - ~/.gitconfig:/root/.gitconfig:ro
+      - ~/.ssh:/root/.ssh:ro
+    networks:
+      - app-network
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  chroma_data:
+    driver: local
+
+networks:
+  app-network:
+    driver: bridge
+
