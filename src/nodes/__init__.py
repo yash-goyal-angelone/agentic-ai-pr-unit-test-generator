@@ -13,6 +13,7 @@ from . import (
     test_generator,
     test_planner,
     test_report_poster,
+    test_reviewer,
 )
 
 __all__ = [
@@ -20,6 +21,7 @@ __all__ = [
     "rag_context_resolver",
     "test_planner",
     "test_generator",
+    "test_reviewer",
     "go_module_setup",
     "test_executor",
     "error_resolver",

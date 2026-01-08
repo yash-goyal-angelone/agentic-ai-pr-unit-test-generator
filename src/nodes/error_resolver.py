@@ -552,12 +552,10 @@ def run(state: AgentState) -> AgentState:
             print(f"\n[{fix_count}] 🔧 Fixing: {test.file_path}")
             logger.info("fixing_test_file", file=test.file_path, retry=state.retry_count)
 
-            # Create the prompt
-            prompt = ERROR_RESOLVER_PROMPT.format(
-                context=context,
-                file_path=test.file_path,
-                current_code=test.content,
-            )
+            # Create the prompt - use replace() to avoid conflicts with {{}} in prompt templates
+            prompt = ERROR_RESOLVER_PROMPT.replace("{context}", context)
+            prompt = prompt.replace("{file_path}", test.file_path)
+            prompt = prompt.replace("{current_code}", test.content)
 
             # Call LLM with high max_tokens to avoid truncation
             response = llm.chat(
@@ -574,7 +572,7 @@ def run(state: AgentState) -> AgentState:
                     {"role": "user", "content": prompt},
                 ],
                 temperature=0.2,
-                max_tokens=8192,  # High limit to avoid truncation
+                # No max_tokens limit - generate complete fixes
             )
 
             # Extract fixed code

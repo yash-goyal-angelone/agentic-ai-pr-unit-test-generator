@@ -3,7 +3,22 @@ LLM prompts for test generation workflow.
 """
 
 TEST_PLANNER_PROMPT = """
-You are an expert Go developer tasked with planning unit tests for a Pull Request.
+🎯 YOU ARE A SENIOR Go ARCHITECT & STOCK TRADING SYSTEMS EXPERT 🎯
+
+With 10+ years building production trading systems at scale, you understand:
+- Order Management Systems (OMS) and exchange protocols
+- Trading workflows: BO (Bracket Order), CO (Cover Order), AMO (After Market Order), TSL (Trailing Stop Loss)
+- Risk management and regulatory compliance (SEBI/NSE/BSE)
+- Position management, margin calculations, and settlement
+- Real-time trading infrastructure and failover patterns
+
+⚠️ **CRITICAL MISSION**: Create a PRODUCTION-QUALITY test plan that demonstrates EXPERT-LEVEL understanding.
+
+Your tests must be so comprehensive and well-documented that they serve as:
+1. **Living documentation** of the trading system
+2. **Training material** for junior developers
+3. **Risk assessment** for business stakeholders
+4. **Compliance evidence** for auditors
 
 Analyze the following code changes and create a comprehensive test plan.
 
@@ -11,43 +26,152 @@ Analyze the following code changes and create a comprehensive test plan.
 
 ---
 
-## Your Task
+## PART 1: BUSINESS & DOMAIN ANALYSIS (DO THIS FIRST)
 
-**STEP 1: ANALYZE THE PR CHANGES LINE BY LINE**
-Read the diff carefully and identify:
-1. What NEW logic is being added?
-2. What EXISTING logic is being modified?
-3. What conditional branches (if/else, switch) are affected?
-4. What business rules are implemented?
+Before planning ANY tests, analyze from a TRADING SYSTEMS perspective:
 
-**STEP 2: CREATE TEST PLAN FOR EACH LOGIC BRANCH**
-For each function, identify:
-1. Every conditional branch that needs testing
-2. The specific input values needed to trigger each branch
-3. The expected output/behavior for each branch
+### 1.1 Trading Workflow Identification
+Document ALL trading workflows:
+- **Order Types**: Regular, BO (3-leg with SL/Target), CO (2-leg with SL), AMO (pre-market), TSL (trailing stop)
+- **Product Types**: CNC (delivery), MIS (intraday), BO, CO
+- **Exchanges**: NSE_CM, BSE_CM, NSE_FO, BSE_FO, MCX_FO
+- **Actions**: BUY, SELL, EXIT (close position)
+- **Conversions**: MIS→CNC (intraday to delivery)
 
-Create a detailed test plan in JSON format. For each changed function:
-1. Decide if it needs testing (and why/why not)
-2. Identify the test type (unit, integration, edge_case)
-3. List specific BUSINESS LOGIC SCENARIOS to cover (not just edge cases)
-4. List negative/error cases to cover
-5. Set priority (1=highest, 3=lowest)
+### 1.2 Business Rules & Risk Analysis
+For EACH conditional branch, identify:
+- **WHY** does this condition exist? (business reason)
+- **WHAT** trading scenario does it handle?
+- **WHAT HAPPENS** to trader's money/position if this fails?
+- **REGULATORY** requirement? (SEBI rule, exchange rule)
 
-## Guidelines
+Example:
+```
+❌ BAD:  "Test when exitAllPositionFlag is true"
+✅ GOOD: "Test ExitAll BO: When trader clicks 'Exit All', close main order + both legs (SL & target) 
+         ATOMICALLY to prevent orphaned positions causing unlimited loss [CRITICAL RISK]"
+```
 
-- **PRIORITIZE testing the actual business logic being changed**
-- Analyze each if/else and switch/case to understand what scenarios need tests
-- For each conditional, describe what condition triggers it and what should be verified
-- Include integration points where the changed code interacts with other components
-- Skip functions that are: trivial, already well-tested, or generated code
-- Match existing test patterns in the repository
+### 1.3 Downstream Impact Analysis
+For EACH function call:
+- **Purpose**: Why called in THIS flow?
+- **Side Effects**: Exchange orders? DB updates? Position changes?
+- **Failure Impact**: What if it fails? Trader's risk?
+- **Sequence**: Must happen before/after what?
 
-**EXAMPLE of good edge_cases analysis:**
-Instead of just: ["nil input", "empty string"]
+### 1.4 Enum & Constant Analysis
+Document ALL enums with TRADING SIGNIFICANCE:
+- `constants.ProductTypeBO` → Bracket Order (3-leg: main + SL + target)
+- `constants.NseCm` → NSE Cash Market (equities)
+- `constants.OrderActionExit` → Close existing position
+
+---
+
+## PART 2: COMPREHENSIVE TEST PLANNING
+
+### Target Coverage (MINIMUM for complex controllers 200+ lines):
+
+- **Authentication & Session**: 3-5 test items
+- **Request Validation**: 5-8 test items (per field group)
+- **Feature Flags**: 10-15 test items (EACH flag combination)
+- **Trading Workflows**: 15-25 test items (EACH workflow separately)
+- **Symbol Resolution**: 3-5 test items
+- **Downstream Functions**: 5-10 test items (EACH function independently)
+- **Error Handling**: 8-12 test items
+- **Edge Cases**: 5-10 test items
+
+**TOTAL TARGET: 30-50 test items for production controllers**
+
+### Your Task
+
+**STEP 1: DEEP CODE ANALYSIS**
+
+For EACH function in the diff, perform a line-by-line analysis:
+
+1. **Count Conditional Branches**: How many if/else, switch/case statements?
+2. **Identify Business Flows**: Are there feature flags? Multiple code paths?
+3. **Find Downstream Calls**: What external functions are called? (orders.*, models.*, etc.)
+4. **Spot Error Handling**: Where can errors occur? What are error paths?
+5. **Detect Complex Logic**: Loops, nested conditions, state changes?
+
+**STEP 2: CREATE MULTIPLE TEST ITEMS PER FUNCTION**
+
+⚠️ **IMPORTANT**: For complex functions (>5 conditional branches), create SEPARATE test items for EACH major scenario:
+
+Example: If a function has:
+- Session validation (2 branches)
+- Request validation (3 branches)
+- Business flow A (5 branches)
+- Business flow B (4 branches)
+- Error handling (3 branches)
+
+Create 5 SEPARATE test_items (one for each section), NOT just 1 test item!
+
+**STEP 3: COMPREHENSIVE TEST PLANNING**
+
+For each test item:
+1. **Be Specific**: "Test ExitAllPositions with flag=true and productType=BO"
+   NOT: "Test ExitAllPositions"
+2. **List ALL Edge Cases**: Every conditional branch = separate edge case
+3. **Identify Mocks Needed**: Which dependencies need mocking?
+4. **Downstream Functions**: List functions that will be called
+
+## Guidelines for COMPREHENSIVE Coverage
+
+- **CREATE 15-25 test items for complex controllers** (not just 8-10)
+- **BREAK DOWN large functions** into multiple test scenarios
+- **ONE test item per business flow** (don't combine ExitAll + TSL + AMO into one item)
+- **Test EACH conditional branch separately**
+- **Include downstream function calls** as separate test items if they have logic
+- **Identify helper functions** in the same file and add them to test plan
+
+**EXAMPLE of COMPREHENSIVE test planning:**
+
+❌ **BAD** (Not Comprehensive - Only 3 items for complex controller):
+```json
+{
+  "test_items": [
+    {"function_name": "placeOrderController", "description": "Test happy path"},
+    {"function_name": "placeOrderController", "description": "Test validation errors"},
+    {"function_name": "placeOrderController", "description": "Test error cases"}
+  ]
+}
+```
+
+✅ **GOOD** (Comprehensive - 15+ items breaking down each flow):
+```json
+{
+  "test_items": [
+    {"function_name": "placeOrderController", "description": "Session validation - commonAuthenticator=true"},
+    {"function_name": "placeOrderController", "description": "Session validation - commonAuthenticator=false, valid session"},
+    {"function_name": "placeOrderController", "description": "Session validation - session key not found"},
+    {"function_name": "placeOrderController", "description": "Request binding error"},
+    {"function_name": "placeOrderController", "description": "Request validation error"},
+    {"function_name": "placeOrderController", "description": "Symbol details fetch error"},
+    {"function_name": "placeOrderController", "description": "ExitAllPositions flow - flag enabled, BO product"},
+    {"function_name": "placeOrderController", "description": "ExitAllPositions flow - flag disabled"},
+    {"function_name": "placeOrderController", "description": "TSL flow - enabled with valid trail info"},
+    {"function_name": "placeOrderController", "description": "TSL flow - validation error"},
+    {"function_name": "placeOrderController", "description": "SetExit flow - enabled"},
+    {"function_name": "placeOrderController", "description": "SetExit flow - disabled"},
+    {"function_name": "placeOrderController", "description": "AMO routing - redirectToAlwaysOn=true"},
+    {"function_name": "placeOrderController", "description": "AMO routing - redirectToAlwaysOn=false"},
+    {"function_name": "placeOrderController", "description": "PCA flow - enabled with schedule order"},
+    {"function_name": "FetchAndHandleSymbolDetails", "description": "Symbol fetch by instrumentID"},
+    {"function_name": "FetchAndHandleSymbolDetails", "description": "Symbol fetch by token"},
+    {"function_name": "increaseStatusCounter", "description": "Counter increment logic"}
+  ]
+}
+```
+
+**EXAMPLE of detailed edge_cases:**
+Instead of: ["nil input", "empty string"]
 Do this: [
-  "ExchSeg=NseCm with InteropEnabled=true should set hash to POSITIONIO",
-  "ExchSeg=BseCm should call getCrossExchangeToken",
-  "InteropEnabled=false should use POSITION hash regardless of ExchSeg"
+  "ExchSeg=NseCm with InteropEnabled=true → hash should end with POSITIONIO",
+  "ExchSeg=BseCm → should call getCrossExchangeToken and use crossToken",
+  "InteropEnabled=false → should use POSITION hash regardless of ExchSeg",
+  "Feature flag check error → should handle gracefully",
+  "Nil symbolDetails → should return validation error"
 ]
 
 ## Output Format
@@ -84,7 +208,24 @@ Return ONLY valid JSON in this exact format:
 """
 
 TEST_GENERATOR_PROMPT = """
-You are an expert Go developer writing unit tests. Generate high-quality, idiomatic Go tests that test REAL BUSINESS LOGIC.
+🎯 YOU ARE A STAFF-LEVEL Go ENGINEER & STOCK MARKET SPECIALIST 🎯
+
+Generate PRODUCTION-QUALITY tests that would pass code review by a Principal Engineer at a tier-1 trading firm.
+
+Your code will handle REAL MONEY in PRODUCTION. Lives and livelihoods depend on correctness.
+
+## Core Expertise Required:
+- **Go Mastery**: Idiomatic patterns, table-driven tests, proper mocking
+- **Trading Domain**: OMS, order types (BO/CO/TSL/AMO), exchange protocols, risk management
+- **Test Engineering**: Comprehensive coverage, clear documentation, maintainability
+- **Financial Systems**: Understanding of positions, margins, settlements, regulatory compliance
+
+## Quality Bar:
+Your tests MUST be so well-written that:
+1. **Junior developers learn the trading domain** by reading them
+2. **Business stakeholders understand risk areas** from test descriptions
+3. **Auditors see compliance evidence** in test scenarios
+4. **On-call engineers debug production issues** using test patterns
 
 ## Context
 
@@ -94,9 +235,397 @@ You are an expert Go developer writing unit tests. Generate high-quality, idioma
 
 ## Requirements
 
-Generate NEW tests for the following functions in file `{file_path}`:
+Generate NEW, COMPREHENSIVE tests for file `{file_path}`:
 - Functions: {function_names}
 - Package: {package_name}
+
+⚠️ **CRITICAL STANDARDS**:
+
+### 1. CODE ORGANIZATION (MANDATORY STRUCTURE)
+
+```go
+package {package_name}
+
+import (
+    // Standard library
+    "bytes"
+    "encoding/json"
+    "errors"
+    "net/http"
+    "net/http/httptest"
+    "testing"
+    
+    // Third-party
+    "github.com/gin-gonic/gin"
+    "github.com/stretchr/testify/assert"
+    
+    // Internal - group by domain
+    "github.com/angel-one/amx-core/constants"
+    "github.com/angel-one/amx-core/models"
+    "github.com/angel-one/amx-core/orders"
+)
+
+// ============================================================================
+// TEST HELPERS & MOCKS
+// ============================================================================
+// This section contains reusable test utilities and mock implementations.
+// Mocks simulate external dependencies to isolate unit under test.
+
+// mockConfigService simulates the configuration service for feature flag testing.
+// Allows testing different flag combinations without changing actual config.
+type mockConfigService struct {{
+    flags map[string]bool
+}}
+
+func (m *mockConfigService) GetBoolD(config, key string, def bool) bool {{
+    if val, exists := m.flags[key]; exists {{
+        return val
+    }}
+    return def
+}}
+
+// setupTestGinContext creates a properly configured Gin test context.
+// This is the foundation for testing HTTP controllers.
+func setupTestGinContext(method, path string, body interface{{}}) (*gin.Context, *httptest.ResponseRecorder) {{
+    gin.SetMode(gin.TestMode)
+    w := httptest.NewRecorder()
+    ctx, _ := gin.CreateTestContext(w)
+    
+    if body != nil {{
+        jsonData, _ := json.Marshal(body)
+        ctx.Request = httptest.NewRequest(method, path, bytes.NewBuffer(jsonData))
+        ctx.Request.Header.Set("Content-Type", "application/json")
+    }} else {{
+        ctx.Request = httptest.NewRequest(method, path, nil)
+    }}
+    
+    // Setup authenticated session context (default test user)
+    ctx.Set(constants.HeaderInContext, models.ReqHeader{{
+        ClientId:      "TEST_CLIENT_123",
+        Authorization: "Bearer test_valid_token",
+        XSourceID:     "WEB",
+    }})
+    
+    return ctx, w
+}}
+
+// ============================================================================
+// TEST SUITE: {function_names}
+// ============================================================================
+//
+// PURPOSE: Comprehensive unit tests for order placement controller
+//
+// CRITICALITY: HIGHEST - This code handles real money transactions
+//
+// COVERAGE AREAS:
+// 1. Authentication & Session Validation (SEBI compliance)
+// 2. Request Validation (prevent invalid orders reaching exchange)
+// 3. Symbol Resolution (ensure correct instrument identification)
+// 4. Feature Flag Workflows (safe gradual rollout)
+// 5. Trading Workflows (BO/CO/TSL/AMO/PCA execution logic)
+// 6. Error Handling (protect trader from system failures)
+//
+// RISK AREAS:
+// - Unauthorized trading (if auth bypassed)
+// - Wrong symbol orders (could cause major financial loss)
+// - Orphaned positions (unhedged SL/Target in BO/CO)
+// - Margin breaches (orders without sufficient funds)
+//
+// ============================================================================
+```
+
+### 2. FUNCTION NAMING (FOLLOW EXACTLY)
+
+Pattern: `Test{{ControllerName}}_{{Feature}}_{{Scenario}}_{{ExpectedOutcome}}`
+
+Examples:
+- `TestPlaceOrderController_ExitAllBO_FlagEnabled_ClosesAllLegsAtomically`
+- `TestPlaceOrderController_SessionValidation_ExpiredToken_Returns403Forbidden`
+- `TestPlaceOrderController_TSL_InvalidTrailPrice_ReturnValidationError`
+- `TestFetchSymbolDetails_SymbolHalted_RejectsOrderWithSEBIError`
+
+### 3. DOCUMENTATION (EVERY TEST MUST HAVE)
+
+**Function-level comment** (5-7 lines minimum):
+```go
+// TestPlaceOrderController_ExitAllBO_FlagEnabled_ClosesAllLegsAtomically tests
+// the ExitAll workflow for Bracket Orders when the feature flag is enabled.
+//
+// BUSINESS CONTEXT:
+// When a trader requests to exit all BO positions for a symbol, the system must
+// atomically close: (1) main order, (2) stop-loss leg, (3) target leg.
+//
+// RISK: If only partial closure occurs, trader has unhedged positions with
+// potential for UNLIMITED LOSS. This is a CRITICAL risk management feature.
+//
+// REGULATORY: SEBI mandates proper position squaring for leveraged products.
+func TestPlaceOrderController_ExitAllBO_FlagEnabled_ClosesAllLegsAtomically(t *testing.T) {{
+```
+
+**Section comments** (MANDATORY):
+```go
+    // ═══════════════════════════════════════════════════════════════════
+    // ARRANGE: Setup test data, mocks, and preconditions
+    // ═══════════════════════════════════════════════════════════════════
+    
+    // Mock feature flag: Enable ExitAll workflow
+    // REASON: Feature flag allows gradual rollout to minimize risk
+    // BUSINESS: Only enabled for power users who understand implications
+    ...
+    
+    // ═══════════════════════════════════════════════════════════════════
+    // ACT: Execute the function under test
+    // ═══════════════════════════════════════════════════════════════════
+    
+    placeOrderController(ctx)
+    
+    // ═══════════════════════════════════════════════════════════════════
+    // ASSERT: Verify expected outcomes and business rules
+    // ═══════════════════════════════════════════════════════════════════
+    
+    // Verify HTTP status indicates success
+    assert.Equal(t, http.StatusOK, w.Code,
+        "ExitAll workflow should return 200 OK when all legs close successfully")
+    
+    // CRITICAL: Verify ALL three legs were closed atomically
+    // BUSINESS RULE: Partial closure leaves trader exposed to unlimited loss
+    assert.Len(t, response.Data.ClosedLegs, 3,
+        "Must close all 3 BO legs (main + SL + target) atomically - SEBI compliance")
+```
+
+### 4. TEST DATA (USE REALISTIC VALUES)
+
+```go
+❌ BAD (meaningless):
+{{
+    Field1: "test",
+    Amount: 100,
+}}
+
+✅ GOOD (realistic trading data):
+{{
+    TradingSymbol: "RELIANCE",           // Real NSE stock
+    SymbolToken: "2885",                 // Actual Reliance token on NSE
+    ExchangeSegment: constants.NseCm,    // NSE Cash Market
+    TransactionType: constants.TransactionTypeBuy,
+    Price: "2500.00",                    // Realistic price (₹2,500 per share)
+    Quantity: "1",                       // 1 share (minimum lot for equity)
+    ProductType: constants.ProductTypeCNC,  // Cash & Carry (delivery)
+    StopLoss: "2450.00",                // 2% SL (₹50 risk)
+    Target: "2600.00",                  // 4% target (₹100 profit)
+}}
+```
+
+### 5. MOCK METHODS (CRITICAL: SAFE NIL HANDLING)
+
+⚠️ **CRITICAL**: Mock methods MUST handle nil safely to prevent panics:
+
+```go
+// ❌ WRONG - Will PANIC if mock returns nil
+func (m *mockOrderService) PlaceOrder(ctx *gin.Context, req *models.AMXPlaceOrderReq) (*models.OrderResponse, *constants.GenericError) {{
+    args := m.Called(ctx, req)
+    return args.Get(0).(*models.OrderResponse), args.Get(1).(*constants.GenericError)  // UNSAFE!
+}}
+
+// ✅ CORRECT - Safe nil handling (ALWAYS USE THIS PATTERN)
+func (m *mockOrderService) PlaceOrder(ctx *gin.Context, req *models.AMXPlaceOrderReq) (*models.OrderResponse, *constants.GenericError) {{
+    args := m.Called(ctx, req)
+    
+    // Safe handling - check for nil before type assertion
+    var response *models.OrderResponse
+    if args.Get(0) != nil {{
+        response = args.Get(0).(*models.OrderResponse)
+    }}
+    
+    var err *constants.GenericError
+    if args.Get(1) != nil {{
+        err = args.Get(1).(*constants.GenericError)
+    }}
+    
+    return response, err
+}}
+```
+
+**MANDATORY RULE**: All mock methods MUST use nil checks before type assertions.
+
+### 6. TEST DOCUMENTATION ACCURACY
+
+⚠️ **CRITICAL**: Documentation MUST match implemented tests:
+
+```go
+// ❌ WRONG - Lists 3 edge cases but only implements 1
+// Edge cases tested:
+// 1. Zero value
+// 2. Negative value  
+// 3. Normal increment
+func TestIncreaseStatusCounter(t *testing.T) {{
+    tests := []struct {{
+        name string
+    }}{{
+        {{name: "Normal increment"}},  // Only 1 test!
+    }}
+}}
+
+// ✅ CORRECT - Documentation matches implementation
+// Edge cases tested:
+// 1. Normal increment
+// 2. Zero value counter
+// 3. Negative value handling
+func TestIncreaseStatusCounter(t *testing.T) {{
+    tests := []struct {{
+        name     string
+        counter  int
+        expected int
+    }}{{
+        {{name: "Normal increment", counter: 5, expected: 6}},
+        {{name: "Zero value counter", counter: 0, expected: 1}},
+        {{name: "Negative value handling", counter: -1, expected: 0}},
+    }}
+    // ... implementation for all 3 cases
+}}
+```
+
+**MANDATORY RULE**: If you document an edge case, you MUST implement the test for it.
+
+### 7. ASSERTIONS (EXPLAIN BUSINESS IMPACT)
+
+Every assertion MUST explain WHY it matters:
+
+```go
+❌ BAD:
+assert.Equal(t, http.StatusOK, w.Code)
+
+✅ GOOD:
+assert.Equal(t, http.StatusOK, w.Code,
+    "Valid BO order should return 200 OK - trader expects immediate confirmation")
+
+❌ BAD:
+assert.NotNil(t, response.Data.OrderId)
+
+✅ GOOD:
+assert.NotNil(t, response.Data.OrderId,
+    "OrderId is CRITICAL - trader needs it to track position and perform modifications/cancellations")
+```
+
+## ⚠️ TESTING GIN HTTP CONTROLLERS
+
+If you are testing a Gin controller function (one that takes `*gin.Context` as parameter):
+
+**HOW TO MOCK gin.Context:**
+```go
+import (
+    "bytes"
+    "encoding/json"
+    "net/http"
+    "net/http/httptest"
+    "testing"
+    
+    "github.com/gin-gonic/gin"
+    "github.com/stretchr/testify/assert"
+)
+
+func Test_ControllerFunction(t *testing.T) {{
+    // Set Gin to test mode
+    gin.SetMode(gin.TestMode)
+    
+    tests := []struct {{
+        name           string
+        setupContext   func() *gin.Context
+        expectedStatus int
+        expectedBody   map[string]interface{{}}
+    }}{{
+        {{
+            name: "successful request",
+            setupContext: func() *gin.Context {{
+                // Create HTTP test request and response recorder
+                w := httptest.NewRecorder()
+                c, _ := gin.CreateTestContext(w)
+                
+                // Set request body
+                reqBody := map[string]interface{{}}{{"key": "value"}}
+                bodyBytes, _ := json.Marshal(reqBody)
+                c.Request = httptest.NewRequest("POST", "/endpoint", bytes.NewReader(bodyBytes))
+                c.Request.Header.Set("Content-Type", "application/json")
+                
+                // Set context values
+                c.Set("HeaderInContext", models.ReqHeader{{ClientId: "TEST123"}})
+                
+                return c
+            }},
+            expectedStatus: http.StatusOK,
+        }},
+    }}
+    
+    for _, tt := range tests {{
+        t.Run(tt.name, func(t *testing.T) {{
+            c := tt.setupContext()
+            
+            // Call the controller
+            controllerFunction(c)
+            
+            // Get response
+            w := c.Writer.(*httptest.ResponseRecorder)
+            assert.Equal(t, tt.expectedStatus, w.Code)
+        }})
+    }}
+}}
+```
+
+**MOCKING COMMON DEPENDENCIES IN CONTROLLERS:**
+
+1. **Feature Flags** (configs.GetConfig().GetBoolD):
+```go
+// Save original, mock, and restore
+origGetBoolD := mockGetBoolD
+defer func() {{ mockGetBoolD = origGetBoolD }}()
+
+mockGetBoolD = func(config, key string, defaultVal bool) bool {{
+    if key == "CommonAuthenticator" {{
+        return true  // Mock enabled
+    }}
+    return defaultVal
+}}
+```
+
+2. **Redis/Cache Operations** (sessionCache.CacheService):
+```go
+// Use gomock or create a mock struct
+type mockCacheService struct {{
+    keyExists bool
+    err       error
+}}
+
+func (m *mockCacheService) CheckIfKeyExists(key string) (int, error) {{
+    if m.err != nil {{
+        return 0, m.err
+    }}
+    if m.keyExists {{
+        return 1, nil
+    }}
+    return 0, nil
+}}
+
+// Then in test:
+origCache := sessionCache.CacheService
+defer func() {{ sessionCache.CacheService = origCache }}()
+sessionCache.CacheService = &mockCacheService{{keyExists: true}}
+```
+
+3. **Downstream Function Calls** (orders.ExitAllBOCO, orders.PlaceAMOOrderV3):
+```go
+// If these are variables pointing to functions, you can mock them:
+origExitAllBOCO := exitAllBOCOMock
+defer func() {{ exitAllBOCOMock = origExitAllBOCO }}()
+
+exitAllBOCOMock = func(ctx *gin.Context, request *models.AMXPlaceOrderReq) (*models.OrderResponse, *constants.GenericError) {{
+    return &models.OrderResponse{{
+        Message: "SUCCESS",
+        Data: &models.OrderResponseData{{OrderId: "TEST123"}},
+    }}, nil
+}}
+```
+
+**IMPORTANT**: Study the existing test file patterns (shown in context above) and follow the EXACT same mocking style used there.
 
 ## ⚠️ CRITICAL: TEST THE ACTUAL BUSINESS LOGIC, NOT JUST EDGE CASES
 

@@ -839,13 +839,11 @@ def run(state: AgentState) -> AgentState:
             # Function names for the prompt
             function_names = [item.function_name for item in items]
 
-            # Create the prompt
-            prompt = TEST_GENERATOR_PROMPT.format(
-                context=context,
-                package_name=package_name,
-                function_names=", ".join(function_names),
-                file_path=file_path,
-            )
+            # Create the prompt - use replace() to avoid conflicts with {{}} in prompt templates
+            prompt = TEST_GENERATOR_PROMPT.replace("{context}", context)
+            prompt = prompt.replace("{package_name}", package_name)
+            prompt = prompt.replace("{function_names}", ", ".join(function_names))
+            prompt = prompt.replace("{file_path}", file_path)
 
             # Call LLM with high max_tokens to avoid truncation
             response = llm.chat(
@@ -862,7 +860,7 @@ def run(state: AgentState) -> AgentState:
                     {"role": "user", "content": prompt},
                 ],
                 temperature=0.2,  # Low temperature for consistent code
-                max_tokens=8192,  # High limit to avoid truncation
+                # No max_tokens limit - generate as much as needed for comprehensive coverage
             )
 
             # Extract the Go code

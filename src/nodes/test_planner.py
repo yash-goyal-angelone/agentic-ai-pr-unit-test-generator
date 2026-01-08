@@ -153,13 +153,25 @@ def run(state: AgentState) -> AgentState:
         # Build context for the planner
         context = build_context_for_planner(state)
 
-        # Create the prompt
-        prompt = TEST_PLANNER_PROMPT.format(context=context)
+        # Create the prompt - use replace() to avoid conflicts with {{}} in prompt templates
+        prompt = TEST_PLANNER_PROMPT.replace("{context}", context)
+
+        # Add comprehensive mode instructions
+        system_msg = "You are an expert Go developer and test engineer."
+        if state.comprehensive_mode:
+            system_msg += (
+                "\n\n⚠️ COMPREHENSIVE MODE ENABLED:\n"
+                "- Generate 15-25 test items for complex functions\n"
+                "- Break down large functions into multiple test scenarios\n"
+                "- Create separate test items for EACH business flow\n"
+                "- Test EVERY conditional branch\n"
+                "- Include helper functions and downstream calls"
+            )
 
         # Call LLM
         response = llm.chat(
             messages=[
-                {"role": "system", "content": "You are an expert Go developer and test engineer."},
+                {"role": "system", "content": system_msg},
                 {"role": "user", "content": prompt},
             ],
             temperature=0.3,  # Lower temperature for more deterministic planning

@@ -87,6 +87,8 @@ class GeneratedTest:
     content: str
     functions_tested: list[str] = field(default_factory=list)
     is_new_file: bool = False
+    review_status: str = ""  # APPROVED, NEEDS_CHANGES, REJECTED
+    review_notes: str = ""  # Summary from Senior Architect review
 
 
 @dataclass
@@ -127,17 +129,31 @@ class AgentState:
     
     This is passed between nodes and accumulates information
     as the workflow progresses.
+    
+    Supports two modes:
+    1. PR Mode (default): Fetches code changes from a GitHub PR
+    2. Direct Mode: Works directly with source files without a PR
     """
 
     # Input
-    pr_url: str
+    pr_url: str = ""  # Optional in direct mode
     request_id: str = ""
+    
+    # Direct mode configuration
+    direct_mode: bool = False
+    direct_source_file: str = ""  # Path to source file in direct mode
+    direct_target_functions: list[str] = field(default_factory=list)  # Functions to test
+    comprehensive_mode: bool = True  # Generate comprehensive tests (more scenarios, deeper analysis)
+    base_branch: str = "master"  # Branch to create PR against (and cut new branch from)
 
     # Workflow tracking
     status: WorkflowStatus = WorkflowStatus.PENDING
     current_node: str = ""
     error_message: Optional[str] = None
     retry_count: int = 0
+    
+    # User Input
+    additional_prompt: Optional[str] = None  # Custom user instructions for LLM
 
     # PR Context
     pr_info: Optional[PRInfo] = None
