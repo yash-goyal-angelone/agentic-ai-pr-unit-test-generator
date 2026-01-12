@@ -6,7 +6,7 @@ Analyzes test errors and fixes them using LLM.
 
 import structlog
 
-from ..agents.state import AgentState, GeneratedTest, WorkflowStatus
+from ..agents.state import AgentState, GeneratedTest, PromptRecord, WorkflowStatus
 from ..integrations.pragya_llm import PragyaLLM
 from ..utils.prompts import ERROR_RESOLVER_PROMPT
 
@@ -341,6 +341,49 @@ def fix_missing_trailing_commas(code: str) -> str:
     return "\n".join(fixed_lines)
 
 
+def fix_test_package_name(test_code: str, source_package: str) -> str:
+    """
+    Fix the package declaration in generated test code.
+    
+    Ensures the test package matches the source package (with _test suffix).
+    """
+    import re
+    
+    if not source_package:
+        return test_code
+    
+    # Expected test package name
+    expected_pkg = f"{source_package}_test"
+    
+    # Find current package declaration
+    match = re.search(r"^package\s+(\w+)", test_code, re.MULTILINE)
+    if not match:
+        return f"package {expected_pkg}\n\n{test_code}"
+    
+    current_pkg = match.group(1)
+    
+    # Check if package is correct
+    if current_pkg == source_package or current_pkg == expected_pkg:
+        return test_code
+    
+    # Package is wrong - fix it
+    logger.warning(
+        "fixing_incorrect_package_in_error_resolver",
+        current=current_pkg,
+        expected=expected_pkg,
+    )
+    
+    fixed_code = re.sub(
+        r"^package\s+\w+",
+        f"package {expected_pkg}",
+        test_code,
+        count=1,
+        flags=re.MULTILINE
+    )
+    
+    return fixed_code
+
+
 def remove_self_imports(code: str, file_path: str) -> str:
     """
     Remove imports that would cause an import cycle.
@@ -485,7 +528,8 @@ def run(state: AgentState) -> AgentState:
         return state
 
     try:
-        llm = PragyaLLM()
+        from ..integrations.llm_router import get_coding_llm
+        llm = get_coding_llm()  # Use Qwen for code fixing
 
         # Build error context
         context = build_error_context(state)
@@ -557,17 +601,20 @@ def run(state: AgentState) -> AgentState:
             prompt = prompt.replace("{file_path}", test.file_path)
             prompt = prompt.replace("{current_code}", test.content)
 
+            # Define system message for error resolver
+            error_resolver_system_msg = (
+                "You are an expert Go developer fixing unit test errors. "
+                "Analyze the errors carefully and provide corrected test code. "
+                "Focus on fixing compile errors first, then test logic issues. "
+                "ALWAYS generate complete code - never stop mid-function."
+            )
+
             # Call LLM with high max_tokens to avoid truncation
             response = llm.chat(
                 messages=[
                     {
                         "role": "system",
-                        "content": (
-                            "You are an expert Go developer fixing unit test errors. "
-                            "Analyze the errors carefully and provide corrected test code. "
-                            "Focus on fixing compile errors first, then test logic issues. "
-                            "ALWAYS generate complete code - never stop mid-function."
-                        ),
+                        "content": error_resolver_system_msg,
                     },
                     {"role": "user", "content": prompt},
                 ],
@@ -575,10 +622,40 @@ def run(state: AgentState) -> AgentState:
                 # No max_tokens limit - generate complete fixes
             )
 
+            # Capture the prompt for later saving
+            from datetime import datetime
+            state.used_prompts.append(
+                PromptRecord(
+                    stage="error_resolver",
+                    system_message=error_resolver_system_msg,
+                    user_message=prompt,
+                    timestamp=datetime.utcnow().isoformat(),
+                    batch_info=f"retry {state.retry_count}/3, file: {test.file_path}",
+                )
+            )
+
             # Extract fixed code
             fixed_code = extract_fixed_code(response, test.file_path)
             
+            # Get the source package name from code changes
+            # Test file path: api/v5/aiGeneratedUnitTests_order_test.go
+            # Source file path: api/v5/order.go
+            source_package = None
+            test_dir = "/".join(test.file_path.split("/")[:-1]) if "/" in test.file_path else ""
+            for change in state.code_changes:
+                change_dir = "/".join(change.file_path.split("/")[:-1]) if "/" in change.file_path else ""
+                if change_dir == test_dir and change.new_content:
+                    # Extract package from source
+                    import re
+                    pkg_match = re.search(r"^package\s+(\w+)", change.new_content, re.MULTILINE)
+                    if pkg_match:
+                        source_package = pkg_match.group(1)
+                        break
+            
             # Post-process to fix common errors
+            # CRITICAL: Fix package name first
+            if source_package:
+                fixed_code = fix_test_package_name(fixed_code, source_package)
             fixed_code = fix_common_code_errors(fixed_code)
             fixed_code = fix_common_import_errors(fixed_code)
             fixed_code = add_missing_imports(fixed_code)

@@ -32,7 +32,15 @@ class Settings(BaseSettings):
     pragya_llm_api_key: str = Field(..., description="Pragya LLM API key")
     pragya_llm_model: str = Field(
         default="openai-gpt-oss-120b-1-0",
-        description="Pragya LLM model name",
+        description="Default Pragya LLM model name (fallback)",
+    )
+    pragya_llm_coding_model: Optional[str] = Field(
+        default=None,
+        description="Model for coding tasks (test generation, error fixing). Falls back to pragya_llm_model if not set.",
+    )
+    pragya_llm_analysis_model: Optional[str] = Field(
+        default=None,
+        description="Model for analysis tasks (planning, review, PR analysis). Falls back to pragya_llm_model if not set.",
     )
 
     # Slack Configuration

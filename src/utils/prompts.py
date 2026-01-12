@@ -239,12 +239,19 @@ Generate NEW, COMPREHENSIVE tests for file `{file_path}`:
 - Functions: {function_names}
 - Package: {package_name}
 
+⚠️ **CRITICAL PACKAGE NAME RULE**:
+- The source file uses `package {package_name}`
+- Your test file MUST use `package {package_name}_test` (external test package)
+- DO NOT derive the package name from the filename - use EXACTLY `{package_name}_test`
+- Example: If source is `package v5`, your test MUST start with `package v5_test`
+- Example: If source is `package orders`, your test MUST start with `package orders_test`
+
 ⚠️ **CRITICAL STANDARDS**:
 
 ### 1. CODE ORGANIZATION (MANDATORY STRUCTURE)
 
 ```go
-package {package_name}
+package {package_name}_test
 
 import (
     // Standard library
@@ -1112,7 +1119,7 @@ tests := []struct {{
 - Function calls with multi-line args: `fn(arg1, arg2,)`
 
 Your response should start directly with:
-package {package_name}
+package {package_name}_test
 
 ## Required Documentation
 

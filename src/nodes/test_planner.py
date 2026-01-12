@@ -9,7 +9,7 @@ from typing import Any
 
 import structlog
 
-from ..agents.state import AgentState, TestPlan, TestPlanItem, WorkflowStatus
+from ..agents.state import AgentState, PromptRecord, TestPlan, TestPlanItem, WorkflowStatus
 from ..integrations.pragya_llm import PragyaLLM
 from ..utils.prompts import TEST_PLANNER_PROMPT
 
@@ -148,7 +148,8 @@ def run(state: AgentState) -> AgentState:
         return state
 
     try:
-        llm = PragyaLLM()
+        from ..integrations.llm_router import get_analysis_llm
+        llm = get_analysis_llm()  # Use OpenAI for planning
 
         # Build context for the planner
         context = build_context_for_planner(state)
@@ -175,6 +176,18 @@ def run(state: AgentState) -> AgentState:
                 {"role": "user", "content": prompt},
             ],
             temperature=0.3,  # Lower temperature for more deterministic planning
+        )
+
+        # Capture the prompt for later saving
+        from datetime import datetime
+        state.used_prompts.append(
+            PromptRecord(
+                stage="test_planner",
+                system_message=system_msg,
+                user_message=prompt,
+                timestamp=datetime.utcnow().isoformat(),
+                batch_info=None,
+            )
         )
 
         # Parse response

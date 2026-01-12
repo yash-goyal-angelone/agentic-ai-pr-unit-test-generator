@@ -32,7 +32,10 @@ import sys
 logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(message)s",
     level=logging.INFO,
-    stream=sys.stdout,
+    handlers=[
+        logging.StreamHandler(sys.stdout),
+        logging.FileHandler("app.log", mode="a", encoding="utf-8")
+    ]
 )
 
 structlog.configure(

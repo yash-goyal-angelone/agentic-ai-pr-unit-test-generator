@@ -13,6 +13,7 @@ from ..nodes import (
     go_module_setup,
     pr_context_fetcher,
     pr_creator,
+    prompt_saver,
     rag_context_resolver,
     test_executor,
     test_generator,
@@ -148,6 +149,7 @@ def create_test_generation_graph(direct_mode: bool = False) -> StateGraph:
     workflow.add_node("error_resolver", error_resolver.run)
     workflow.add_node("git_operator", git_operator.run)
     workflow.add_node("pr_creator", pr_creator.run)
+    workflow.add_node("prompt_saver", prompt_saver.run)
     workflow.add_node("test_report_poster", test_report_poster.run)
     workflow.add_node("failure_handler", failure_handler)
 
@@ -186,8 +188,11 @@ def create_test_generation_graph(direct_mode: bool = False) -> StateGraph:
     # Git operator goes to PR creator
     workflow.add_edge("git_operator", "pr_creator")
 
-    # PR creator goes to test report poster
-    workflow.add_edge("pr_creator", "test_report_poster")
+    # PR creator goes to prompt saver
+    workflow.add_edge("pr_creator", "prompt_saver")
+
+    # Prompt saver goes to test report poster
+    workflow.add_edge("prompt_saver", "test_report_poster")
 
     # Test report poster ends the workflow
     workflow.add_edge("test_report_poster", END)
@@ -247,6 +252,7 @@ def run_workflow(pr_url: str, request_id: str = "") -> AgentState:
             last_test_result=result.get("last_test_result"),
             git_operation=result.get("git_operation"),
             created_pr=result.get("created_pr"),
+            used_prompts=result.get("used_prompts", []),
             execution_log=result.get("execution_log", []),
         )
     else:
@@ -427,6 +433,7 @@ def run_direct_workflow(
             last_test_result=result.get("last_test_result"),
             git_operation=result.get("git_operation"),
             created_pr=result.get("created_pr"),
+            used_prompts=result.get("used_prompts", []),
             execution_log=result.get("execution_log", []),
         )
     else:

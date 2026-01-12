@@ -123,6 +123,17 @@ class CreatedPR:
 
 
 @dataclass
+class PromptRecord:
+    """Record of an LLM prompt used during workflow."""
+
+    stage: str  # "test_planner", "test_generator", "error_resolver"
+    system_message: str
+    user_message: str
+    timestamp: str
+    batch_info: Optional[str] = None  # For batched generation (e.g., "batch 1/3")
+
+
+@dataclass
 class AgentState:
     """
     Complete state for the LangGraph agent.
@@ -177,6 +188,9 @@ class AgentState:
 
     # Output
     created_pr: Optional[CreatedPR] = None
+
+    # LLM Prompts Tracking
+    used_prompts: list[PromptRecord] = field(default_factory=list)
 
     # Metadata
     execution_log: list[dict[str, Any]] = field(default_factory=list)

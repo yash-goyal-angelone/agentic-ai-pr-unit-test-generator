@@ -94,7 +94,8 @@ def analyze_generated_tests(state: AgentState) -> Dict[str, Any]:
             "production_readiness": {}
         }
     
-    llm = PragyaLLM()
+    from ..integrations.llm_router import get_analysis_llm
+    llm = get_analysis_llm()  # Use OpenAI for analysis
     
     # Get the first (and typically only) generated test file
     test = state.generated_tests[0]
@@ -172,10 +173,17 @@ def analyze_generated_tests(state: AgentState) -> Dict[str, Any]:
         import json
         import re
         
-        # Try to find JSON in the response
-        json_match = re.search(r'```json\s*(.*?)\s*```', response, re.DOTALL)
+        # Try to find JSON in the response (robust regex)
+        # Matches ```json {...} ``` or just {...}
+        json_match = re.search(r'(\{.*("test_categories"|"coverage_analysis").*\})', response, re.DOTALL)
         if json_match:
-            analysis = json.loads(json_match.group(1))
+            json_str = json_match.group(1)
+            # Clean up potential markdown leftovers
+            if json_str.startswith("```json"):
+                json_str = json_str[7:]
+            if json_str.endswith("```"):
+                json_str = json_str[:-3]
+            analysis = json.loads(json_str)
         else:
             # Try to parse the whole response as JSON
             analysis = json.loads(response)

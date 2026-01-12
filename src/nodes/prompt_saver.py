@@ -1,0 +1,274 @@
+"""
+Prompt Saver Node.
+
+Saves all LLM prompts used during the workflow to a markdown file in the target repository.
+"""
+
+import os
+import subprocess
+from datetime import datetime
+from typing import Optional
+
+import structlog
+
+from ..agents.state import AgentState, WorkflowStatus
+
+logger = structlog.get_logger()
+
+
+def generate_prompt_markdown(state: AgentState) -> str:
+    """
+    Generate a markdown file containing all prompts used during the workflow.
+    
+    Args:
+        state: Current agent state with used_prompts populated
+        
+    Returns:
+        Markdown content as a string
+    """
+    lines = []
+    
+    # Header
+    pr_number = state.created_pr.pr_number if state.created_pr else "N/A"
+    lines.append(f"# LLM Prompts for PR #{pr_number}")
+    lines.append("")
+    lines.append(f"**Generated:** {datetime.utcnow().isoformat()}Z")
+    
+    # Source file info
+    if state.direct_source_file:
+        lines.append(f"**Source File:** {state.direct_source_file}")
+    elif state.code_changes:
+        files = [c.file_path for c in state.code_changes]
+        lines.append(f"**Source Files:** {', '.join(files)}")
+    
+    # Functions tested
+    if state.generated_tests:
+        all_functions = []
+        for test in state.generated_tests:
+            all_functions.extend(test.functions_tested)
+        if all_functions:
+            lines.append(f"**Functions Tested:** {', '.join(set(all_functions))}")
+    
+    lines.append("")
+    lines.append("---")
+    lines.append("")
+    
+    # Group prompts by stage
+    planner_prompts = [p for p in state.used_prompts if p.stage == "test_planner"]
+    generator_prompts = [p for p in state.used_prompts if p.stage == "test_generator"]
+    error_prompts = [p for p in state.used_prompts if p.stage == "error_resolver"]
+    
+    # Test Planner Prompts
+    if planner_prompts:
+        lines.append("## Test Planner Prompt")
+        lines.append("")
+        for prompt in planner_prompts:
+            lines.append(f"**Timestamp:** {prompt.timestamp}")
+            lines.append("")
+            lines.append("### System Message")
+            lines.append("")
+            lines.append("```")
+            lines.append(prompt.system_message)
+            lines.append("```")
+            lines.append("")
+            lines.append("### User Message")
+            lines.append("")
+            lines.append("```")
+            lines.append(prompt.user_message)
+            lines.append("```")
+            lines.append("")
+        lines.append("---")
+        lines.append("")
+    
+    # Test Generator Prompts
+    if generator_prompts:
+        lines.append("## Test Generator Prompts")
+        lines.append("")
+        for i, prompt in enumerate(generator_prompts, 1):
+            if prompt.batch_info:
+                lines.append(f"### {prompt.batch_info}")
+            else:
+                lines.append(f"### Generation {i}")
+            lines.append("")
+            lines.append(f"**Timestamp:** {prompt.timestamp}")
+            lines.append("")
+            lines.append("#### System Message")
+            lines.append("")
+            lines.append("```")
+            lines.append(prompt.system_message)
+            lines.append("```")
+            lines.append("")
+            lines.append("#### User Message")
+            lines.append("")
+            lines.append("```")
+            lines.append(prompt.user_message)
+            lines.append("```")
+            lines.append("")
+        lines.append("---")
+        lines.append("")
+    
+    # Error Resolver Prompts
+    if error_prompts:
+        lines.append("## Error Resolver Prompts")
+        lines.append("")
+        for i, prompt in enumerate(error_prompts, 1):
+            if prompt.batch_info:
+                lines.append(f"### {prompt.batch_info}")
+            else:
+                lines.append(f"### Fix Attempt {i}")
+            lines.append("")
+            lines.append(f"**Timestamp:** {prompt.timestamp}")
+            lines.append("")
+            lines.append("#### System Message")
+            lines.append("")
+            lines.append("```")
+            lines.append(prompt.system_message)
+            lines.append("```")
+            lines.append("")
+            lines.append("#### User Message")
+            lines.append("")
+            lines.append("```")
+            lines.append(prompt.user_message)
+            lines.append("```")
+            lines.append("")
+        lines.append("---")
+        lines.append("")
+    
+    # Summary
+    lines.append("## Summary")
+    lines.append("")
+    lines.append(f"- **Total Prompts:** {len(state.used_prompts)}")
+    lines.append(f"- **Planner Prompts:** {len(planner_prompts)}")
+    lines.append(f"- **Generator Prompts:** {len(generator_prompts)}")
+    lines.append(f"- **Error Fix Prompts:** {len(error_prompts)}")
+    lines.append("")
+    lines.append("---")
+    lines.append("")
+    lines.append("*Generated by Auto Test Generator*")
+    
+    return "\n".join(lines)
+
+
+def run(state: AgentState) -> AgentState:
+    """
+    Save all LLM prompts to a markdown file in the target repository.
+    
+    This node:
+    1. Generates a markdown file with all prompts used
+    2. Creates the ai-prompts/ directory if it doesn't exist
+    3. Writes the file as llm-prompt-pr-#<pr_number>.md
+    4. Commits and pushes to the same branch
+    
+    Args:
+        state: Current agent state
+        
+    Returns:
+        Updated state
+    """
+    from ..config import get_settings
+    
+    settings = get_settings()
+    
+    state.current_node = "prompt_saver"
+    state.log_event("starting")
+    
+    # Skip if no prompts were captured
+    if not state.used_prompts:
+        logger.info("no_prompts_to_save")
+        state.log_event("skipped", {"reason": "no prompts captured"})
+        return state
+    
+    # Skip if PR creation was skipped or failed
+    if settings.skip_pr_creation or settings.skip_git_push:
+        logger.info("skipping_prompt_save", reason="PR creation disabled")
+        state.log_event("skipped", {"reason": "PR creation disabled"})
+        return state
+    
+    # Determine PR number for filename
+    if state.created_pr and state.created_pr.pr_number:
+        pr_number = state.created_pr.pr_number
+    else:
+        # Use a timestamp-based name if no PR number
+        pr_number = f"direct-{datetime.utcnow().strftime('%Y%m%d-%H%M%S')}"
+    
+    try:
+        # Generate markdown content
+        markdown_content = generate_prompt_markdown(state)
+        
+        # Define file path
+        prompts_dir = "ai-prompts"
+        filename = f"llm-prompt-pr-#{pr_number}.md"
+        file_path = os.path.join(prompts_dir, filename)
+        full_path = os.path.join(settings.repo_path, file_path)
+        
+        # Create directory if it doesn't exist
+        prompts_full_dir = os.path.join(settings.repo_path, prompts_dir)
+        os.makedirs(prompts_full_dir, exist_ok=True)
+        
+        # Write the file
+        with open(full_path, "w", encoding="utf-8") as f:
+            f.write(markdown_content)
+        
+        print("\n" + "=" * 80)
+        print("📝 SAVING LLM PROMPTS")
+        print("=" * 80)
+        print(f"\n📄 File: {file_path}")
+        print(f"   Prompts saved: {len(state.used_prompts)}")
+        
+        # Git add and commit
+        try:
+            subprocess.run(
+                ["git", "add", file_path],
+                cwd=settings.repo_path,
+                check=True,
+                capture_output=True,
+            )
+            
+            commit_result = subprocess.run(
+                ["git", "commit", "-m", f"docs: add LLM prompts for PR #{pr_number}"],
+                cwd=settings.repo_path,
+                check=False,  # Don't fail if nothing to commit
+                capture_output=True,
+                text=True,
+            )
+            
+            if commit_result.returncode == 0:
+                # Push to the branch
+                if state.git_operation and state.git_operation.branch_name:
+                    push_result = subprocess.run(
+                        ["git", "push", "origin", state.git_operation.branch_name],
+                        cwd=settings.repo_path,
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                    )
+                    print(f"   ✅ Committed and pushed to {state.git_operation.branch_name}")
+                    logger.info("prompts_saved_and_pushed", file=file_path, branch=state.git_operation.branch_name)
+                else:
+                    print(f"   ✅ Committed (no branch to push)")
+                    logger.info("prompts_committed", file=file_path)
+            else:
+                print(f"   ℹ️  No changes to commit")
+                logger.info("prompts_no_changes", file=file_path)
+                
+        except subprocess.CalledProcessError as e:
+            logger.warning("git_operation_failed", error=str(e))
+            print(f"   ⚠️  Git operation failed: {e}")
+        
+        print("=" * 80 + "\n")
+        
+        state.log_event(
+            "completed",
+            {
+                "file": file_path,
+                "prompts_count": len(state.used_prompts),
+            },
+        )
+        
+    except Exception as e:
+        logger.error("prompt_save_failed", error=str(e))
+        state.log_event("error", {"error": str(e)})
+        # Don't fail the workflow for prompt saving errors
+        print(f"\n⚠️  Failed to save prompts: {e}")
+    
+    return state

@@ -8,6 +8,7 @@ from . import (
     go_module_setup,
     pr_context_fetcher,
     pr_creator,
+    prompt_saver,
     rag_context_resolver,
     test_executor,
     test_generator,
@@ -27,6 +28,7 @@ __all__ = [
     "error_resolver",
     "git_operator",
     "pr_creator",
+    "prompt_saver",
     "test_report_poster",
 ]
 

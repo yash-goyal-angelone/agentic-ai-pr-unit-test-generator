@@ -302,7 +302,8 @@ def run(state: AgentState) -> AgentState:
     print("=" * 80)
     print()
     
-    llm = PragyaLLM()
+    from ..integrations.llm_router import get_analysis_llm
+    llm = get_analysis_llm()  # Use OpenAI for review
     
     reviewed_tests = []
     
