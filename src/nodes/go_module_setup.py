@@ -8,6 +8,7 @@ Handles vendoring, module syncing, and dependency management.
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -47,61 +48,95 @@ def find_go_binary() -> Optional[str]:
     return None
 
 
-def run_go_command(go_binary: str, args: list[str], work_dir: Path, timeout: int = 120) -> tuple[bool, str]:
+def run_go_command(go_binary: str, args: list[str], work_dir: Path, timeout: int = 120, retries: int = 2) -> tuple[bool, str]:
     """
-    Run a go command and return success status and output.
+    Run a go command with retry logic for transient failures.
     
     Args:
         go_binary: Path to go binary
         args: Command arguments (e.g., ["mod", "vendor"])
         work_dir: Working directory
         timeout: Timeout in seconds
+        retries: Number of retries for transient failures
         
     Returns:
         Tuple of (success, output)
     """
     cmd = [go_binary] + args
+    last_output = ""
     
-    try:
-        # Setup environment with GitHub token for private repos
-        env = os.environ.copy()
-        
-        # Configure Go to use GOPRIVATE for Angel One packages
-        env["GOPRIVATE"] = "github.com/angel-one/*"
-        
-        # If GITHUB_TOKEN is available, configure git to use it
-        settings = get_settings()
-        if hasattr(settings, 'github_token') and settings.github_token:
-            # Configure git credential helper to use the GitHub token
-            git_config_cmd = [
-                "git", "config", "--global", 
-                "url.https://" + settings.github_token + "@github.com/.insteadOf",
-                "https://github.com/"
+    for attempt in range(retries + 1):
+        try:
+            # Setup environment with GitHub token for private repos
+            env = os.environ.copy()
+            
+            # Configure Go to use GOPRIVATE for Angel One packages
+            env["GOPRIVATE"] = "github.com/angel-one/*"
+            
+            # If GITHUB_TOKEN is available, configure git to use it
+            settings = get_settings()
+            if hasattr(settings, 'github_token') and settings.github_token:
+                # Configure git credential helper to use the GitHub token
+                # Use --local to avoid polluting global git config
+                git_config_cmd = [
+                    "git", "config", "--local", 
+                    "url.https://" + settings.github_token + "@github.com/.insteadOf",
+                    "https://github.com/"
+                ]
+                try:
+                    subprocess.run(git_config_cmd, cwd=str(work_dir), capture_output=True, timeout=10)
+                    if attempt == 0:  # Log only on first attempt
+                        logger.info("configured_github_auth_for_go")
+                except Exception:
+                    pass  # Not critical if this fails
+            
+            result = subprocess.run(
+                cmd,
+                cwd=str(work_dir),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env=env,
+            )
+            
+            output = result.stdout + "\n" + result.stderr
+            last_output = output.strip()
+            success = result.returncode == 0
+            
+            # If successful or this is a known acceptable warning, return
+            if success:
+                return True, last_output
+                
+            # Check if this is a transient error worth retrying
+            transient_errors = [
+                "connection refused",
+                "connection reset",
+                "TLS handshake timeout",
+                "dial tcp",
+                "temporary failure",
+                "i/o timeout"
             ]
-            try:
-                subprocess.run(git_config_cmd, capture_output=True, timeout=10)
-                logger.info("configured_github_auth_for_go")
-            except Exception:
-                pass  # Not critical if this fails
-        
-        result = subprocess.run(
-            cmd,
-            cwd=str(work_dir),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env=env,
-        )
-        
-        output = result.stdout + "\n" + result.stderr
-        success = result.returncode == 0
-        
-        return success, output.strip()
-        
-    except subprocess.TimeoutExpired:
-        return False, f"Command timed out after {timeout} seconds"
-    except Exception as e:
-        return False, f"Command failed: {str(e)}"
+            
+            is_transient = any(err in last_output.lower() for err in transient_errors)
+            
+            # If not transient or last attempt, return failure
+            if not is_transient or attempt == retries:
+                return False, last_output
+            
+            # Wait before retry (exponential backoff)
+            time.sleep(2 ** attempt)
+            logger.info(f"retrying_go_command_attempt_{attempt + 2}", reason="transient_error")
+            
+        except subprocess.TimeoutExpired:
+            if attempt == retries:
+                return False, f"Command timed out after {timeout} seconds"
+            time.sleep(2 ** attempt)
+        except Exception as e:
+            if attempt == retries:
+                return False, f"Command failed: {str(e)}"
+            time.sleep(2 ** attempt)
+    
+    return False, last_output
 
 
 def check_uses_vendoring(work_dir: Path) -> bool:
@@ -157,7 +192,13 @@ def run(state: AgentState) -> AgentState:
     print("=" * 80 + "\n")
     
     settings = get_settings()
-    work_dir = Path(settings.repo_path)
+    # Use working_directory from state (local or cloned)
+    if state.working_directory:
+        work_dir = Path(state.working_directory)
+    else:
+        # Fallback to settings (for backward compatibility)
+        work_dir = Path(settings.repo_path)
+        logger.warning("no_working_directory_in_state_using_settings")
     
     # Find go binary
     go_binary = find_go_binary()
@@ -200,10 +241,14 @@ def run(state: AgentState) -> AgentState:
         print("   ✅ go mod tidy completed")
         logger.info("go_mod_tidy_success")
     else:
-        print(f"   ⚠️  go mod tidy had issues:")
-        print(f"      {output[:200]}")
-        logger.warning("go_mod_tidy_failed", output=output[:500])
-        # Continue anyway - might not be critical
+        # If vendoring is available, this is not critical
+        if uses_vendoring:
+            print(f"   ℹ️  go mod tidy had warnings (vendoring will be used as fallback)")
+            logger.info("go_mod_tidy_failed_with_vendor_fallback", has_warnings=True)
+        else:
+            print(f"   ⚠️  go mod tidy failed:")
+            print(f"      {output[:200]}")
+            logger.warning("go_mod_tidy_failed", output=output[:500])
     
     # Step 2: Run go mod vendor if vendoring is used
     if uses_vendoring:
@@ -225,25 +270,40 @@ def run(state: AgentState) -> AgentState:
                 except Exception:
                     pass
         else:
-            print(f"   ⚠️  go mod vendor had issues:")
-            print(f"      {output[:200]}")
-            logger.warning("go_mod_vendor_failed", output=output[:500])
+            # Check if vendor directory already exists and is populated
+            vendor_dir = work_dir / "vendor"
+            if vendor_dir.exists() and any(vendor_dir.iterdir()):
+                print(f"   ℹ️  go mod vendor had warnings (existing vendor/ will be used)")
+                logger.info("go_mod_vendor_failed_with_existing_vendor", has_warnings=True)
+            else:
+                print(f"   ⚠️  go mod vendor failed:")
+                print(f"      {output[:200]}")
+                logger.warning("go_mod_vendor_failed", output=output[:500])
     else:
         print("\n2️⃣  Skipping 'go mod vendor' (not using vendoring)")
     
     # Step 3: Run go mod download to ensure all deps are available
-    print("\n3️⃣  Running 'go mod download' to fetch dependencies...")
-    logger.info("running_go_mod_download")
-    
-    success, output = run_go_command(go_binary, ["mod", "download"], work_dir, timeout=300)
-    
-    if success:
-        print("   ✅ go mod download completed")
-        logger.info("go_mod_download_success")
+    # Skip if vendoring is working
+    if not uses_vendoring or not (work_dir / "vendor").exists():
+        print("\n3️⃣  Running 'go mod download' to fetch dependencies...")
+        logger.info("running_go_mod_download")
+        
+        success, output = run_go_command(go_binary, ["mod", "download"], work_dir, timeout=300)
+        
+        if success:
+            print("   ✅ go mod download completed")
+            logger.info("go_mod_download_success")
+        else:
+            if uses_vendoring:
+                print(f"   ℹ️  go mod download had warnings (vendor/ will be used)")
+                logger.info("go_mod_download_failed_with_vendor_fallback", has_warnings=True)
+            else:
+                print(f"   ⚠️  go mod download failed:")
+                print(f"      {output[:200]}")
+                logger.warning("go_mod_download_failed", output=output[:500])
     else:
-        print(f"   ⚠️  go mod download had issues:")
-        print(f"      {output[:200]}")
-        logger.warning("go_mod_download_failed", output=output[:500])
+        print("\n3️⃣  Skipping 'go mod download' (using vendored dependencies)")
+        logger.info("skipped_go_mod_download_using_vendor")
     
     print("\n" + "-" * 80)
     print("✅ GO MODULE SETUP COMPLETE")

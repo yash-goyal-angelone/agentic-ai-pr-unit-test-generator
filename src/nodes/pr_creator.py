@@ -62,17 +62,15 @@ def generate_pr_description(state: AgentState) -> str:
     
     packages_str = " ".join(sorted(packages))
 
-    # Build description
-    description = PR_DESCRIPTION_TEMPLATE.format(
-        original_pr_number=state.pr_info.pr_number if state.pr_info else "N/A",
-        files_table=files_table,
-        total_test_cases=total_test_cases,
-        total_functions=total_functions,
-        edge_cases=edge_cases,
-        negative_cases=negative_cases,
-        assumptions_list=assumptions_list,
-        packages_str=packages_str,
-    )
+    # Build description - use replace() to avoid conflicts with {{}} in template
+    description = PR_DESCRIPTION_TEMPLATE.replace("{original_pr_number}", str(state.pr_info.pr_number if state.pr_info else "N/A"))
+    description = description.replace("{files_table}", files_table)
+    description = description.replace("{total_test_cases}", str(total_test_cases))
+    description = description.replace("{total_functions}", str(total_functions))
+    description = description.replace("{edge_cases}", str(edge_cases))
+    description = description.replace("{negative_cases}", str(negative_cases))
+    description = description.replace("{assumptions_list}", assumptions_list)
+    description = description.replace("{packages_str}", packages_str)
 
     return description
 
@@ -113,6 +111,8 @@ def run(state: AgentState) -> AgentState:
         Updated state with created PR details
     """
     from ..config import get_settings
+    from .pr_analysis import analyze_generated_tests, format_analysis_as_markdown
+    
     settings = get_settings()
     
     state.current_node = "pr_creator"
@@ -149,14 +149,26 @@ def run(state: AgentState) -> AgentState:
 
         # Generate PR content
         title = generate_pr_title(state)
-        description = generate_pr_description(state)
+        basic_description = generate_pr_description(state)
+        
+        # Generate comprehensive analysis using LLM
+        print("\n" + "=" * 80)
+        print("🔍 GENERATING COMPREHENSIVE TEST ANALYSIS")
+        print("=" * 80)
+        logger.info("generating_comprehensive_analysis")
+        
+        analysis = analyze_generated_tests(state)
+        analysis_markdown = format_analysis_as_markdown(analysis, state)
+        
+        # Combine basic description with comprehensive analysis
+        description = f"{basic_description}\n\n{analysis_markdown}"
 
         print("\n" + "=" * 80)
         print("📤 CREATING PULL REQUEST")
         print("=" * 80)
         print(f"\n📝 Title: {title}")
         print(f"📌 Branch: {state.git_operation.branch_name}")
-        print(f"🎯 Target: {state.pr_info.head_branch}")
+        print(f"🎯 Target: {state.base_branch}")
 
         # Check if a PR already exists from this branch
         print(f"\n🔍 Checking for existing PRs from branch: {state.git_operation.branch_name}")
@@ -167,7 +179,7 @@ def run(state: AgentState) -> AgentState:
             repo=settings.github_repo_name,
             state="open",
             head=f"{settings.github_repo_owner}:{state.git_operation.branch_name}",
-            base=state.pr_info.head_branch,
+            base=state.base_branch,  # Use base_branch from state
         )
         
         # Close existing PRs if found
@@ -204,7 +216,7 @@ def run(state: AgentState) -> AgentState:
             title=title,
             body=description,
             head=state.git_operation.branch_name,
-            base=state.pr_info.head_branch,
+            base=state.base_branch,  # Use base_branch from state
         )
 
         # Update state with created PR

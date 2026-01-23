@@ -6,6 +6,7 @@ langchain-core>=0.3.0
 # LLM Client (OpenAI-compatible for Pragya)
 openai>=1.0.0
 httpx>=0.25.0
+urllib3<2.0
 
 # RAG Components
 chromadb>=0.4.0

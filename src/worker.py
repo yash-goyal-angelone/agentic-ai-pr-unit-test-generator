@@ -10,18 +10,25 @@ Handles concurrent requests with:
 import asyncio
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from enum import Enum
 from typing import Optional
 
 import structlog
 
-from .agents.graph import run_workflow
+from .agents.graph import run_workflow, run_direct_workflow
 from .agents.state import WorkflowStatus
 from .config import get_settings
 from .integrations.slack_bot import SlackBot
 
 logger = structlog.get_logger()
+
+# IST timezone (UTC+5:30)
+IST = timezone(timedelta(hours=5, minutes=30))
+
+def get_ist_now() -> datetime:
+    """Get current time in IST timezone."""
+    return datetime.now(IST)
 
 
 class RequestStatus(str, Enum):
@@ -37,15 +44,23 @@ class RequestStatus(str, Enum):
 class TestGenerationRequest:
     """A test generation request."""
     request_id: str
-    pr_url: str
+    pr_url: Optional[str] = None  # Optional for direct mode
     slack_channel: Optional[str] = None
     slack_thread_ts: Optional[str] = None
-    created_at: datetime = field(default_factory=datetime.utcnow)
+    created_at: datetime = field(default_factory=get_ist_now)
     started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
     status: RequestStatus = RequestStatus.QUEUED
     result: Optional[dict] = None
     error_message: Optional[str] = None
+    # Direct mode fields
+    direct_mode: bool = False
+    source_file: Optional[str] = None
+    target_function: Optional[str] = None
+    comprehensive: bool = False
+    repo_path: Optional[str] = None
+    base_branch: str = "master"  # Branch to create PR against
+    additional_prompt: Optional[str] = None  # Custom user instructions for LLM
 
 
 class WorkerQueue:
@@ -112,7 +127,7 @@ class WorkerQueue:
         slack_thread_ts: Optional[str] = None,
     ) -> str:
         """
-        Submit a new test generation request.
+        Submit a new test generation request from a PR.
         
         Args:
             pr_url: GitHub PR URL
@@ -144,6 +159,58 @@ class WorkerQueue:
         
         return request_id
     
+    async def submit_direct_request(
+        self,
+        source_file: str,
+        target_function: Optional[str] = None,
+        comprehensive: bool = True,
+        repo_path: Optional[str] = None,
+        base_branch: str = "master",
+        additional_prompt: Optional[str] = None,
+    ) -> str:
+        """
+        Submit a direct test generation request (no PR required).
+        
+        Args:
+            source_file: Path to the Go source file (e.g., "api/v5/order.go")
+            target_function: Optional specific function to test (e.g., "placeOrderController")
+            comprehensive: Generate tests for all functions in file
+            repo_path: Optional path to repository (defaults to config)
+            base_branch: Branch to create PR against (defaults to "master")
+            additional_prompt: Optional custom instructions for the LLM
+            
+        Returns:
+            Request ID
+        """
+        request_id = str(uuid.uuid4())[:8]
+        
+        request = TestGenerationRequest(
+            request_id=request_id,
+            direct_mode=True,
+            source_file=source_file,
+            target_function=target_function,
+            comprehensive=comprehensive,
+            repo_path=repo_path,
+            base_branch=base_branch,
+            additional_prompt=additional_prompt,
+        )
+        
+        self.active_requests[request_id] = request
+        queue = self._ensure_queue()
+        await queue.put(request)
+        
+        logger.info(
+            "direct_request_queued",
+            request_id=request_id,
+            source_file=source_file,
+            target_function=target_function,
+            comprehensive=comprehensive,
+            base_branch=base_branch,
+            queue_size=queue.qsize(),
+        )
+        
+        return request_id
+    
     def get_request_status(self, request_id: str) -> Optional[dict]:
         """
         Get the status of a request.
@@ -158,14 +225,35 @@ class WorkerQueue:
         if not request:
             return None
         
+        # Extract created PR URL if available
+        created_pr_url = None
+        if request.result and isinstance(request.result, dict):
+            created_pr_url = request.result.get("created_pr_url")
+        
+        # Generate helpful status message
+        status_message = ""
+        if request.status == RequestStatus.QUEUED:
+            status_message = "⏳ Request is queued. Waiting to start processing..."
+        elif request.status == RequestStatus.IN_PROGRESS:
+            status_message = "🔄 Generating tests... This may take up to 20 minutes for complex controllers. Please be patient."
+        elif request.status == RequestStatus.COMPLETED:
+            if created_pr_url:
+                status_message = f"✅ Test generation completed! PR created: {created_pr_url}"
+            else:
+                status_message = "✅ Test generation completed!"
+        elif request.status == RequestStatus.FAILED:
+            status_message = "❌ Test generation failed. Check error_message for details."
+        
         return {
             "request_id": request_id,
             "status": request.status.value,
+            "status_message": status_message,  # Helpful message about current status
             "pr_url": request.pr_url,
-            "created_at": request.created_at.isoformat(),
-            "started_at": request.started_at.isoformat() if request.started_at else None,
-            "completed_at": request.completed_at.isoformat() if request.completed_at else None,
+            "created_at": request.created_at.strftime("%d-%m-%Y_%H:%M:%S"),
+            "started_at": request.started_at.strftime("%d-%m-%Y_%H:%M:%S") if request.started_at else None,
+            "completed_at": request.completed_at.strftime("%d-%m-%Y_%H:%M:%S") if request.completed_at else None,
             "queue_position": self._get_queue_position(request_id),
+            "created_pr_url": created_pr_url,  # Show PR URL when available
             "result": request.result,
             "error_message": request.error_message,
         }
@@ -216,7 +304,7 @@ class WorkerQueue:
             request: The request to process
         """
         request.status = RequestStatus.IN_PROGRESS
-        request.started_at = datetime.utcnow()
+        request.started_at = get_ist_now()
         
         logger.info(
             "processing_request",
@@ -231,16 +319,33 @@ class WorkerQueue:
             logger.info(
                 "running_workflow",
                 request_id=request.request_id,
+                direct_mode=request.direct_mode,
             )
             
             # Run workflow in thread pool since it's sync
             loop = asyncio.get_event_loop()
-            final_state = await loop.run_in_executor(
-                None,
-                run_workflow,
-                request.pr_url,
-                request.request_id,
-            )
+            
+            if request.direct_mode:
+                # Direct mode - generate tests for a specific file/function
+                final_state = await loop.run_in_executor(
+                    None,
+                    run_direct_workflow,
+                    request.source_file,
+                    request.target_function,
+                    request.comprehensive,
+                    request.repo_path,
+                    request.request_id,
+                    request.base_branch,  # Pass base_branch to workflow
+                    request.additional_prompt,  # Pass user's custom instructions
+                )
+            else:
+                # PR mode - generate tests based on PR changes
+                final_state = await loop.run_in_executor(
+                    None,
+                    run_workflow,
+                    request.pr_url,
+                    request.request_id,
+                )
             
             # Extract result
             status_value = final_state.status.value if hasattr(final_state.status, 'value') else str(final_state.status)
@@ -287,7 +392,7 @@ class WorkerQueue:
                 )
         
         finally:
-            request.completed_at = datetime.utcnow()
+            request.completed_at = get_ist_now()
     
     
     async def _send_slack_notification(self, request: TestGenerationRequest, final_state):

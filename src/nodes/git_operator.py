@@ -67,7 +67,14 @@ def run(state: AgentState) -> AgentState:
         return state
 
     settings = get_settings()
-    repo_path = Path(settings.repo_path)
+    
+    # Use working_directory from state (local or cloned)
+    if state.working_directory:
+        repo_path = Path(state.working_directory)
+    else:
+        # Fallback to settings (for backward compatibility)
+        repo_path = Path(settings.repo_path)
+        logger.warning("no_working_directory_in_state_using_settings")
 
     try:
         # Initialize Git repo

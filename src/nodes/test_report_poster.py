@@ -496,7 +496,12 @@ def run(state: AgentState) -> AgentState:
                 packages = ["./..."]
 
             # Run tests and get stats
-            repo_path = Path(settings.repo_path)
+            # Use working_directory from state (local or cloned)
+            if state.working_directory:
+                repo_path = Path(state.working_directory)
+            else:
+                repo_path = Path(settings.repo_path)
+            
             output, stats = run_tests_for_report(
                 repo_path,
                 packages,

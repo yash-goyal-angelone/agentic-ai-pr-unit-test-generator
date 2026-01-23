@@ -16,7 +16,7 @@ import structlog
 import uvicorn
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, HttpUrl
+from pydantic import BaseModel, Field, HttpUrl
 
 from .agents.graph import run_workflow
 from .agents.state import WorkflowStatus
@@ -32,7 +32,10 @@ import sys
 logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(message)s",
     level=logging.INFO,
-    stream=sys.stdout,
+    handlers=[
+        logging.StreamHandler(sys.stdout),
+        logging.FileHandler("app.log", mode="a", encoding="utf-8")
+    ]
 )
 
 structlog.configure(
@@ -61,6 +64,29 @@ class GenerateTestsRequest(BaseModel):
     """Request to generate tests for a PR."""
 
     pr_url: str
+
+
+class DirectTestGenerationRequest(BaseModel):
+    """Request model for direct test generation."""
+
+    source_file: str = Field(
+        ..., description="Path to the source file to generate tests for"
+    )
+    target_function: Optional[str] = Field(
+        None, description="Specific function to test (optional, will test all if not provided)"
+    )
+    comprehensive: bool = Field(
+        True, description="Whether to generate comprehensive tests including downstream functions"
+    )
+    repo_path: Optional[str] = Field(
+        None, description="Path to the repository. Defaults to config.repo_path"
+    )
+    base_branch: str = Field(
+        "master", description="Base branch for the PR (default: master)"
+    )
+    additional_prompt: Optional[str] = Field(
+        None, description="Additional instructions for the LLM (e.g., 'Focus on edge cases', 'Add performance tests')"
+    )
 
 
 class GenerateTestsResponse(BaseModel):
@@ -214,7 +240,7 @@ async def generate_tests(
     request: GenerateTestsRequest,
 ):
     """
-    API endpoint to trigger test generation.
+    API endpoint to trigger test generation from a PR.
     
     Queues the request in the worker queue for sequential processing.
     Each request runs in an isolated workspace to prevent conflicts.
@@ -244,6 +270,56 @@ async def generate_tests(
         status="queued",
         message=f"Test generation queued. Position in queue: {queue_size}. Check status at /api/status/{{request_id}}",
         pr_url=request.pr_url,
+    )
+
+
+@app.post("/api/generate-tests-direct", response_model=GenerateTestsResponse)
+async def generate_tests_direct(
+    request: DirectTestGenerationRequest,
+):
+    """
+    API endpoint to generate tests directly for a controller/file.
+    
+    Generates comprehensive unit tests for any controller and its downstream functions.
+    Automatically creates a PR with the generated tests.
+    
+    Example:
+        POST /api/generate-tests-direct
+        {
+            "source_file": "api/v5/order.go",
+            "target_function": "placeOrderController",
+            "comprehensive": true
+        }
+    """
+    logger.info(
+        "received_direct_test_generation_request",
+        source_file=request.source_file,
+        target_function=request.target_function,
+        comprehensive=request.comprehensive,
+    )
+
+    # Submit to worker queue with direct mode
+    request_id = await worker_queue.submit_direct_request(
+        source_file=request.source_file,
+        target_function=request.target_function,
+        comprehensive=request.comprehensive,
+        repo_path=request.repo_path,
+        base_branch=request.base_branch,
+        additional_prompt=request.additional_prompt,
+    )
+
+    queue_size = worker_queue.get_queue_size()
+    
+    logger.info(
+        "direct_request_queued",
+        request_id=request_id,
+        queue_size=queue_size,
+    )
+
+    return GenerateTestsResponse(
+        request_id=request_id,
+        status="queued",
+        message=f"🧪 Test generation queued for {request.source_file}. Position in queue: {queue_size}. ⏱️ This may take up to 20 minutes for complex controllers with comprehensive testing. Check status at /api/status/{request_id}",
     )
 
 

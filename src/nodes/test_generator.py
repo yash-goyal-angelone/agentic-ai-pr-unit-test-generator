@@ -9,7 +9,7 @@ from typing import Optional
 
 import structlog
 
-from ..agents.state import AgentState, GeneratedTest, WorkflowStatus
+from ..agents.state import AgentState, GeneratedTest, PromptRecord, WorkflowStatus
 from ..integrations.pragya_llm import PragyaLLM
 from ..utils.prompts import TEST_GENERATOR_PROMPT
 
@@ -49,6 +49,59 @@ def extract_package_name(content: str) -> Optional[str]:
     """Extract package name from Go file content."""
     match = re.search(r"^package\s+(\w+)", content, re.MULTILINE)
     return match.group(1) if match else None
+
+
+def fix_test_package_name(test_code: str, source_package: str) -> str:
+    """
+    Fix the package declaration in generated test code.
+    
+    Ensures the test package matches the source package (with _test suffix).
+    This handles cases where the LLM incorrectly derives the package name
+    from the filename instead of the source package.
+    
+    Args:
+        test_code: The generated test code
+        source_package: The package name from the source file (e.g., "v5")
+        
+    Returns:
+        Test code with corrected package declaration
+    """
+    if not source_package:
+        return test_code
+    
+    # Expected test package name
+    expected_pkg = f"{source_package}_test"
+    
+    # Find current package declaration
+    match = re.search(r"^package\s+(\w+)", test_code, re.MULTILINE)
+    if not match:
+        # No package found, add one
+        return f"package {expected_pkg}\n\n{test_code}"
+    
+    current_pkg = match.group(1)
+    
+    # Check if package is correct (either source_package or source_package_test)
+    if current_pkg == source_package or current_pkg == expected_pkg:
+        return test_code
+    
+    # Package is wrong - fix it
+    logger.warning(
+        "fixing_incorrect_package",
+        current=current_pkg,
+        expected=expected_pkg,
+        reason="LLM used wrong package name"
+    )
+    
+    # Replace the package declaration
+    fixed_code = re.sub(
+        r"^package\s+\w+",
+        f"package {expected_pkg}",
+        test_code,
+        count=1,
+        flags=re.MULTILINE
+    )
+    
+    return fixed_code
 
 
 def extract_imports_from_source(source_content: str) -> dict[str, str]:
@@ -788,7 +841,8 @@ def run(state: AgentState) -> AgentState:
         return state
 
     try:
-        llm = PragyaLLM()
+        from ..integrations.llm_router import get_coding_llm
+        llm = get_coding_llm()  # Use Qwen for code generation
         generated_tests = []
 
         # Group test items by file
@@ -836,37 +890,137 @@ def run(state: AgentState) -> AgentState:
             if change and change.new_content:
                 package_name = extract_package_name(change.new_content) or ""
 
-            # Function names for the prompt
-            function_names = [item.function_name for item in items]
-
-            # Create the prompt
-            prompt = TEST_GENERATOR_PROMPT.format(
-                context=context,
-                package_name=package_name,
-                function_names=", ".join(function_names),
-                file_path=file_path,
-            )
-
-            # Call LLM with high max_tokens to avoid truncation
-            response = llm.chat(
-                messages=[
-                    {
-                        "role": "system",
-                        "content": (
-                            "You are an expert Go developer specializing in writing high-quality unit tests. "
-                            "You follow table-driven test patterns and use testify/assert for assertions. "
-                            "Your tests are deterministic and fast. "
-                            "ALWAYS generate complete code - never stop mid-function."
-                        ),
-                    },
-                    {"role": "user", "content": prompt},
-                ],
-                temperature=0.2,  # Low temperature for consistent code
-                max_tokens=8192,  # High limit to avoid truncation
-            )
-
-            # Extract the Go code
-            test_code = extract_go_code(response)
+            # BATCH PROCESSING: Split functions into batches to work around 4096 token limit
+            BATCH_SIZE = 6  # Generate tests for 6 functions at a time
+            all_test_code_parts = []
+            
+            # Split items into batches
+            batches = [items[i:i + BATCH_SIZE] for i in range(0, len(items), BATCH_SIZE)]
+            
+            if len(batches) > 1:
+                print(f"        🔄 Splitting into {len(batches)} batches for comprehensive coverage")
+                logger.info("batch_processing", total_batches=len(batches), batch_size=BATCH_SIZE)
+            
+            for batch_idx, batch in enumerate(batches):
+                batch_function_names = [item.function_name for item in batch]
+                
+                if len(batches) > 1:
+                    print(f"        ⏳ Batch {batch_idx + 1}/{len(batches)}: {', '.join(batch_function_names[:3])}{'...' if len(batch_function_names) > 3 else ''}")
+                
+                # Get package name for this batch
+                change = next(
+                    (c for c in state.code_changes if c.file_path == file_path),
+                    None,
+                )
+                package_name = ""
+                if change and change.new_content:
+                    package_name = extract_package_name(change.new_content) or ""
+                
+                # Create batch-specific prompt
+                batch_prompt = TEST_GENERATOR_PROMPT.replace("{context}", context)
+                batch_prompt = batch_prompt.replace("{package_name}", package_name)
+                batch_prompt = batch_prompt.replace("{function_names}", ", ".join(batch_function_names))
+                batch_prompt = batch_prompt.replace("{file_path}", file_path)
+                
+                # Add batch-specific instructions
+                if batch_idx > 0:
+                    batch_prompt += f"\n\nIMPORTANT: This is batch {batch_idx + 1}/{len(batches)}. Only generate test functions, DO NOT repeat package declaration or imports."
+                
+                # Add user's custom additional prompt to ensure specific requirements are met in every batch
+                if state.additional_prompt:
+                    batch_prompt += f"\n\nUSER'S CRITICAL INSTRUCTIONS:\n{state.additional_prompt}"
+                
+                try:
+                    # Define the system message
+                    generator_system_msg = (
+                        "You are a SENIOR ARCHITECT and STAFF-LEVEL Go engineer at a tier-1 trading firm. "
+                        "Generate COMPREHENSIVE, EXTENSIVE, PRODUCTION-QUALITY unit tests with DEEP coverage. "
+                        "\n\n"
+                        "CRITICAL REQUIREMENTS:\n"
+                        "1. Generate 3-5 comprehensive test functions PER target function\n"
+                        "2. Test EVERY edge case, error path, and business logic branch\n"
+                        "3. Include table-driven tests with 10+ test cases\n"
+                        "4. Test ALL order types: MARKET, LIMIT, SL, SL-M, BO, CO, TSL, AMO\n"
+                        "5. Test ALL scenarios: success, validation errors, auth failures, edge cases\n"
+                        "6. Add detailed comments explaining trading domain concepts\n"
+                        "7. NEVER truncate - generate COMPLETE tests for ALL functions in this batch\n"
+                        "\n"
+                        "Generate 10,000-15,000 characters of comprehensive test code for this batch."
+                    )
+                    
+                    # Call LLM for this batch
+                    response = llm.chat(
+                        messages=[
+                            {
+                                "role": "system",
+                                "content": generator_system_msg,
+                            },
+                            {"role": "user", "content": batch_prompt},
+                        ],
+                        temperature=0.2,
+                        max_tokens=None,  # UNLIMITED
+                    )
+                    
+                    # Capture the prompt for later saving
+                    from datetime import datetime
+                    batch_info_str = f"batch {batch_idx + 1}/{len(batches)}: {', '.join(batch_function_names)}" if len(batches) > 1 else None
+                    state.used_prompts.append(
+                        PromptRecord(
+                            stage="test_generator",
+                            system_message=generator_system_msg,
+                            user_message=batch_prompt,
+                            timestamp=datetime.utcnow().isoformat(),
+                            batch_info=batch_info_str,
+                        )
+                    )
+                    
+                    batch_code = extract_go_code(response)
+                    if batch_code:
+                        all_test_code_parts.append(batch_code)
+                        logger.info("batch_generated", batch=batch_idx + 1, chars=len(batch_code))
+                    
+                except Exception as e:
+                    logger.error("batch_generation_failed", batch=batch_idx + 1, error=str(e))
+                    print(f"        ❌ Batch {batch_idx + 1} failed: {str(e)}")
+                    continue
+            
+            if not all_test_code_parts:
+                logger.warning("no_code_generated", file=file_path)
+                continue
+            
+            # Combine all batch parts into single test file
+            if len(all_test_code_parts) == 1:
+                test_code = all_test_code_parts[0]
+            else:
+                # Merge: Keep package + imports from first batch, append test functions from others
+                test_code = all_test_code_parts[0]
+                
+                for part in all_test_code_parts[1:]:
+                    # Extract only test functions (skip package/imports)
+                    lines = part.splitlines()
+                    in_import = False
+                    test_functions_start = -1
+                    
+                    for i, line in enumerate(lines):
+                        if line.strip().startswith("package "):
+                            continue
+                        if line.strip().startswith("import ("):
+                            in_import = True
+                            continue
+                        if in_import and line.strip() == ")":
+                            in_import = False
+                            continue
+                        if in_import:
+                            continue
+                        if line.strip().startswith("func Test") or line.strip().startswith("// Test") or line.strip().startswith("// ==="):
+                            test_functions_start = i
+                            break
+                    
+                    if test_functions_start >= 0:
+                        test_code += "\n\n" + "\n".join(lines[test_functions_start:])
+                
+                logger.info("batches_combined", total_batches=len(all_test_code_parts), final_size=len(test_code))
+                print(f"        ✅ Combined {len(all_test_code_parts)} batches → {len(test_code):,} characters")
             
             if not test_code:
                 logger.warning("no_code_generated", file=file_path)
@@ -879,6 +1033,8 @@ def run(state: AgentState) -> AgentState:
                 logger.info("extracted_source_imports", count=len(source_imports))
 
             # Post-process to fix common errors
+            # CRITICAL: Fix package name first (LLM often uses wrong package derived from filename)
+            test_code = fix_test_package_name(test_code, package_name)
             test_code = fix_common_code_errors(test_code)
             test_code = fix_common_import_errors(test_code, source_imports)
             test_code = fix_duplicate_imports(test_code)
@@ -919,7 +1075,7 @@ def run(state: AgentState) -> AgentState:
             generated_test = GeneratedTest(
                 file_path=test_file_path,
                 content=test_code,
-                functions_tested=function_names,
+                functions_tested=[item.function_name for item in items],
                 is_new_file=is_new_file,
             )
             generated_tests.append(generated_test)
@@ -928,7 +1084,7 @@ def run(state: AgentState) -> AgentState:
             logger.info(
                 "test_generated",
                 file=test_file_path,
-                functions=len(function_names),
+                functions=len(items),
             )
 
         state.generated_tests = generated_tests

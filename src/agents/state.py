@@ -87,6 +87,8 @@ class GeneratedTest:
     content: str
     functions_tested: list[str] = field(default_factory=list)
     is_new_file: bool = False
+    review_status: str = ""  # APPROVED, NEEDS_CHANGES, REJECTED
+    review_notes: str = ""  # Summary from Senior Architect review
 
 
 @dataclass
@@ -121,23 +123,52 @@ class CreatedPR:
 
 
 @dataclass
+class PromptRecord:
+    """Record of an LLM prompt used during workflow."""
+
+    stage: str  # "test_planner", "test_generator", "error_resolver"
+    system_message: str
+    user_message: str
+    timestamp: str
+    batch_info: Optional[str] = None  # For batched generation (e.g., "batch 1/3")
+
+
+@dataclass
 class AgentState:
     """
     Complete state for the LangGraph agent.
     
     This is passed between nodes and accumulates information
     as the workflow progresses.
+    
+    Supports two modes:
+    1. PR Mode (default): Fetches code changes from a GitHub PR
+    2. Direct Mode: Works directly with source files without a PR
     """
 
     # Input
-    pr_url: str
+    pr_url: str = ""  # Optional in direct mode
     request_id: str = ""
+    
+    # Repository Configuration
+    working_directory: Optional[str] = None  # Actual working directory (local or cloned)
+    is_cloned_repo: bool = False  # True if repo was cloned (needs cleanup)
+    
+    # Direct mode configuration
+    direct_mode: bool = False
+    direct_source_file: str = ""  # Path to source file in direct mode
+    direct_target_functions: list[str] = field(default_factory=list)  # Functions to test
+    comprehensive_mode: bool = True  # Generate comprehensive tests (more scenarios, deeper analysis)
+    base_branch: str = "master"  # Branch to create PR against (and cut new branch from)
 
     # Workflow tracking
     status: WorkflowStatus = WorkflowStatus.PENDING
     current_node: str = ""
     error_message: Optional[str] = None
     retry_count: int = 0
+    
+    # User Input
+    additional_prompt: Optional[str] = None  # Custom user instructions for LLM
 
     # PR Context
     pr_info: Optional[PRInfo] = None
@@ -161,6 +192,9 @@ class AgentState:
 
     # Output
     created_pr: Optional[CreatedPR] = None
+
+    # LLM Prompts Tracking
+    used_prompts: list[PromptRecord] = field(default_factory=list)
 
     # Metadata
     execution_log: list[dict[str, Any]] = field(default_factory=list)

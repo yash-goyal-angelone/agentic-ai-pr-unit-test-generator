@@ -48,7 +48,7 @@ class PragyaLLM:
         self._client = httpx.Client(
             base_url=self.base_url,
             headers=self.headers,
-            timeout=120.0,  # LLM calls can be slow
+            timeout=300.0,  # 5 minutes - single attempt, no retries
         )
 
     def __del__(self):
@@ -57,7 +57,7 @@ class PragyaLLM:
             self._client.close()
 
     @retry(
-        stop=stop_after_attempt(3),
+        stop=stop_after_attempt(1),  # Don't retry on timeout - fail fast
         wait=wait_exponential(multiplier=1, min=2, max=10),
     )
     def chat(
@@ -92,15 +92,33 @@ class PragyaLLM:
         if max_tokens:
             payload["max_tokens"] = max_tokens
 
-        logger.debug(
-            "llm_request",
+        # Calculate approximate token count
+        total_chars = sum(len(msg.get("content", "")) for msg in messages)
+        estimated_tokens = total_chars // 4
+        
+        logger.info(
+            "llm_request_starting",
             model=self.model,
             messages_count=len(messages),
+            estimated_tokens=estimated_tokens,
             temperature=temperature,
         )
+        print(f"🤖 Calling LLM ({self.model})...")
+        print(f"   Estimated tokens: ~{estimated_tokens:,}")
+        print(f"   This may take 1-3 minutes for large contexts...")
 
-        response = self._client.post("/chat/completions", json=payload)
-        response.raise_for_status()
+        try:
+            response = self._client.post("/chat/completions", json=payload)
+            response.raise_for_status()
+        except httpx.TimeoutException as e:
+            logger.error("llm_timeout", timeout=300, estimated_tokens=estimated_tokens)
+            print(f"\n❌ LLM request timed out after 5 minutes")
+            print(f"   Context may be too large - skipping this step")
+            raise
+        except httpx.HTTPStatusError as e:
+            logger.error("llm_http_error", status=e.response.status_code, error=str(e))
+            print(f"\n❌ LLM request failed: {e.response.status_code}")
+            raise
         
         data = response.json()
         
@@ -114,12 +132,17 @@ class PragyaLLM:
         
         # Log token usage
         usage = data.get("usage", {})
-        logger.debug(
-            "llm_response",
-            prompt_tokens=usage.get("prompt_tokens"),
-            completion_tokens=usage.get("completion_tokens"),
+        prompt_tokens = usage.get("prompt_tokens", 0)
+        completion_tokens = usage.get("completion_tokens", 0)
+        
+        logger.info(
+            "llm_response_received",
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=prompt_tokens + completion_tokens,
             content_length=len(content),
         )
+        print(f"   ✅ LLM response received ({len(content):,} chars, {completion_tokens:,} tokens)")
         
         return content
 
