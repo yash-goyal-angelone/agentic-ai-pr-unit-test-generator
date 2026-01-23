@@ -62,7 +62,15 @@ class Settings(BaseSettings):
     # Repository Configuration
     repo_path: str = Field(
         default="/Users/Yash.Goyal/amx-core",
-        description="Local path to Go repository",
+        description="Local path to Go repository (used when use_local_repo=True)",
+    )
+    use_local_repo: bool = Field(
+        default=True,
+        description="Use local repository path. If False, clone from GitHub on each request.",
+    )
+    clone_base_dir: str = Field(
+        default="./repos",
+        description="Base directory for cloned repositories (when use_local_repo=False)",
     )
 
     # Server Configuration

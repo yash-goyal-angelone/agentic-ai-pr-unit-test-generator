@@ -73,53 +73,117 @@ def build_context_for_planner(state: AgentState) -> str:
     return "\n".join(context_parts)
 
 
+def repair_json_string(json_str: str) -> str:
+    """
+    Attempt to repair common JSON issues from LLM responses.
+    
+    Handles:
+    - Unterminated strings
+    - Missing closing braces/brackets
+    - Trailing commas
+    """
+    # Remove any markdown code fences
+    json_str = json_str.strip()
+    if json_str.startswith("```"):
+        json_str = json_str.split("```", 1)[1]
+        if json_str.startswith("json"):
+            json_str = json_str[4:].strip()
+        if "```" in json_str:
+            json_str = json_str.split("```")[0].strip()
+    
+    # Try to fix unterminated strings by adding closing quote before newline
+    lines = json_str.split('\n')
+    fixed_lines = []
+    for line in lines:
+        # Count quotes (excluding escaped quotes)
+        quote_count = line.replace('\\"', '').count('"')
+        # If odd number of quotes, likely unterminated
+        if quote_count % 2 == 1 and not line.rstrip().endswith('"'):
+            line = line.rstrip() + '"'
+        fixed_lines.append(line)
+    json_str = '\n'.join(fixed_lines)
+    
+    # Try to complete the JSON structure
+    open_braces = json_str.count('{') - json_str.count('}')
+    open_brackets = json_str.count('[') - json_str.count(']')
+    
+    # Add missing closing brackets/braces
+    json_str += ']' * open_brackets
+    json_str += '}' * open_braces
+    
+    # Remove trailing commas before closing brackets/braces
+    json_str = json_str.replace(',]', ']').replace(',}', '}')
+    
+    return json_str
+
+
 def parse_test_plan_response(response: str) -> TestPlan:
-    """Parse the LLM response into a TestPlan object."""
+    """Parse the LLM response into a TestPlan object with robust error handling."""
     # Try to extract JSON from the response
-    try:
-        # Look for JSON block
-        json_match = response
-        if "```json" in response:
-            start = response.find("```json") + 7
-            end = response.find("```", start)
+    json_match = response
+    if "```json" in response:
+        start = response.find("```json") + 7
+        end = response.find("```", start)
+        if end == -1:  # No closing fence, take rest of content
+            json_match = response[start:].strip()
+        else:
             json_match = response[start:end].strip()
-        elif "```" in response:
-            start = response.find("```") + 3
-            end = response.find("```", start)
+    elif "```" in response:
+        start = response.find("```") + 3
+        end = response.find("```", start)
+        if end == -1:
+            json_match = response[start:].strip()
+        else:
             json_match = response[start:end].strip()
-
-        data = json.loads(json_match)
-        
-        items = []
-        skipped_items = []
-        
-        for item_data in data.get("test_items", []):
-            item = TestPlanItem(
-                function_name=item_data.get("function_name", ""),
-                file_path=item_data.get("file_path", ""),
-                test_type=item_data.get("test_type", "unit"),
-                description=item_data.get("description", ""),
-                priority=item_data.get("priority", 2),
-                edge_cases=item_data.get("edge_cases", []),
-                negative_cases=item_data.get("negative_cases", []),
-                skip_reason=item_data.get("skip_reason"),
-            )
+    
+    # Try parsing with progressive fallbacks
+    attempts = [
+        ("original", json_match),
+        ("repaired", repair_json_string(json_match)),
+    ]
+    
+    last_error = None
+    for attempt_name, json_str in attempts:
+        try:
+            data = json.loads(json_str)
             
-            if item.skip_reason:
-                skipped_items.append(item)
-            else:
-                items.append(item)
+            if attempt_name != "original":
+                logger.info(f"json_parsed_with_{attempt_name}_version")
+            
+            items = []
+            skipped_items = []
+            
+            for item_data in data.get("test_items", []):
+                item = TestPlanItem(
+                    function_name=item_data.get("function_name", ""),
+                    file_path=item_data.get("file_path", ""),
+                    test_type=item_data.get("test_type", "unit"),
+                    description=item_data.get("description", ""),
+                    priority=item_data.get("priority", 2),
+                    edge_cases=item_data.get("edge_cases", []),
+                    negative_cases=item_data.get("negative_cases", []),
+                    skip_reason=item_data.get("skip_reason"),
+                )
+                
+                if item.skip_reason:
+                    skipped_items.append(item)
+                else:
+                    items.append(item)
 
-        return TestPlan(
-            items=sorted(items, key=lambda x: x.priority),
-            skipped_items=skipped_items,
-            reasoning=data.get("reasoning", ""),
-        )
+            return TestPlan(
+                items=sorted(items, key=lambda x: x.priority),
+                skipped_items=skipped_items,
+                reasoning=data.get("reasoning", ""),
+            )
 
-    except json.JSONDecodeError as e:
-        logger.warning("failed_to_parse_test_plan_json", error=str(e))
-        # Return a basic plan if parsing fails
-        return TestPlan(reasoning="Failed to parse LLM response, using default plan")
+        except json.JSONDecodeError as e:
+            last_error = e
+            continue
+    
+    # All attempts failed
+    logger.warning("failed_to_parse_test_plan_json_all_attempts", error=str(last_error), response_length=len(response))
+    # Return a basic plan if parsing fails
+    return TestPlan(reasoning="Failed to parse LLM response, using default plan")
 
 
 def run(state: AgentState) -> AgentState:

@@ -150,6 +150,10 @@ class AgentState:
     pr_url: str = ""  # Optional in direct mode
     request_id: str = ""
     
+    # Repository Configuration
+    working_directory: Optional[str] = None  # Actual working directory (local or cloned)
+    is_cloned_repo: bool = False  # True if repo was cloned (needs cleanup)
+    
     # Direct mode configuration
     direct_mode: bool = False
     direct_source_file: str = ""  # Path to source file in direct mode

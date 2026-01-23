@@ -192,6 +192,14 @@ def run(state: AgentState) -> AgentState:
         pr_number = f"direct-{datetime.utcnow().strftime('%Y%m%d-%H%M%S')}"
     
     try:
+        # Use working_directory from state (local or cloned)
+        if state.working_directory:
+            repo_path = state.working_directory
+        else:
+            # Fallback to settings (for backward compatibility)
+            repo_path = settings.repo_path
+            logger.warning("no_working_directory_in_state_using_settings")
+        
         # Generate markdown content
         markdown_content = generate_prompt_markdown(state)
         
@@ -199,10 +207,10 @@ def run(state: AgentState) -> AgentState:
         prompts_dir = "ai-prompts"
         filename = f"llm-prompt-pr-#{pr_number}.md"
         file_path = os.path.join(prompts_dir, filename)
-        full_path = os.path.join(settings.repo_path, file_path)
+        full_path = os.path.join(repo_path, file_path)
         
         # Create directory if it doesn't exist
-        prompts_full_dir = os.path.join(settings.repo_path, prompts_dir)
+        prompts_full_dir = os.path.join(repo_path, prompts_dir)
         os.makedirs(prompts_full_dir, exist_ok=True)
         
         # Write the file
@@ -219,14 +227,14 @@ def run(state: AgentState) -> AgentState:
         try:
             subprocess.run(
                 ["git", "add", file_path],
-                cwd=settings.repo_path,
+                cwd=repo_path,
                 check=True,
                 capture_output=True,
             )
             
             commit_result = subprocess.run(
                 ["git", "commit", "-m", f"docs: add LLM prompts for PR #{pr_number}"],
-                cwd=settings.repo_path,
+                cwd=repo_path,
                 check=False,  # Don't fail if nothing to commit
                 capture_output=True,
                 text=True,
@@ -237,7 +245,7 @@ def run(state: AgentState) -> AgentState:
                 if state.git_operation and state.git_operation.branch_name:
                     push_result = subprocess.run(
                         ["git", "push", "origin", state.git_operation.branch_name],
-                        cwd=settings.repo_path,
+                        cwd=repo_path,
                         check=True,
                         capture_output=True,
                         text=True,

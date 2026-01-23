@@ -104,7 +104,14 @@ def analyze_generated_tests(state: AgentState) -> Dict[str, Any]:
     from pathlib import Path
     from ..config import get_settings
     settings = get_settings()
-    test_file_path = Path(settings.repo_path) / test.file_path
+    
+    # Use working_directory from state (local or cloned)
+    if state.working_directory:
+        repo_path = state.working_directory
+    else:
+        repo_path = settings.repo_path
+    
+    test_file_path = Path(repo_path) / test.file_path
     
     # Read the generated test code
     try:
@@ -227,7 +234,8 @@ def format_analysis_as_markdown(analysis: Dict[str, Any], state: AgentState) -> 
                 from pathlib import Path
                 from ..config import get_settings
                 settings = get_settings()
-                test_file_path = Path(settings.repo_path) / test.file_path
+                repo_path = state.working_directory if state.working_directory else settings.repo_path
+                test_file_path = Path(repo_path) / test.file_path
                 with open(test_file_path, 'r') as f:
                     import re
                     test_code = f.read()
@@ -251,7 +259,8 @@ def format_analysis_as_markdown(analysis: Dict[str, Any], state: AgentState) -> 
             from pathlib import Path
             from ..config import get_settings
             settings = get_settings()
-            test_file_path = Path(settings.repo_path) / test.file_path
+            repo_path = state.working_directory if state.working_directory else settings.repo_path
+            test_file_path = Path(repo_path) / test.file_path
             with open(test_file_path, 'r') as f:
                 code_size = len(f.read())
         except:

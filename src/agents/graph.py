@@ -216,47 +216,68 @@ def run_workflow(pr_url: str, request_id: str = "") -> AgentState:
         Final AgentState with results
     """
     import uuid
+    from ..utils.repo_manager import get_working_directory, cleanup_repository
 
     if not request_id:
         request_id = str(uuid.uuid4())[:8]
 
     logger.info("starting_workflow", pr_url=pr_url, request_id=request_id)
 
+    # Initialize working directory (local or cloned)
+    working_dir, is_cloned = get_working_directory(request_id)
+    logger.info(
+        "working_directory_initialized",
+        working_directory=working_dir,
+        is_cloned=is_cloned,
+        request_id=request_id,
+    )
+
     # Create initial state
     initial_state = AgentState(
         pr_url=pr_url,
         request_id=request_id,
         status=WorkflowStatus.IN_PROGRESS,
+        working_directory=working_dir,
+        is_cloned_repo=is_cloned,
     )
 
     # Create and run the graph
     graph = create_test_generation_graph()
-    result = graph.invoke(initial_state)
+    
+    try:
+        result = graph.invoke(initial_state)
 
-    # LangGraph returns a dict, convert back to AgentState if needed
-    if isinstance(result, dict):
-        # Reconstruct AgentState from dict
-        final_state = AgentState(
-            pr_url=result.get("pr_url", pr_url),
-            request_id=result.get("request_id", request_id),
-            status=result.get("status", WorkflowStatus.FAILED),
-            current_node=result.get("current_node", ""),
-            error_message=result.get("error_message"),
-            retry_count=result.get("retry_count", 0),
-            pr_info=result.get("pr_info"),
-            code_changes=result.get("code_changes", []),
-            rag_context=result.get("rag_context"),
-            test_plan=result.get("test_plan"),
-            generated_tests=result.get("generated_tests", []),
-            test_results=result.get("test_results", []),
-            last_test_result=result.get("last_test_result"),
-            git_operation=result.get("git_operation"),
-            created_pr=result.get("created_pr"),
-            used_prompts=result.get("used_prompts", []),
-            execution_log=result.get("execution_log", []),
-        )
-    else:
-        final_state = result
+        # LangGraph returns a dict, convert back to AgentState if needed
+        if isinstance(result, dict):
+            # Reconstruct AgentState from dict
+            final_state = AgentState(
+                pr_url=result.get("pr_url", pr_url),
+                request_id=result.get("request_id", request_id),
+                status=result.get("status", WorkflowStatus.FAILED),
+                current_node=result.get("current_node", ""),
+                error_message=result.get("error_message"),
+                retry_count=result.get("retry_count", 0),
+                pr_info=result.get("pr_info"),
+                code_changes=result.get("code_changes", []),
+                rag_context=result.get("rag_context"),
+                test_plan=result.get("test_plan"),
+                generated_tests=result.get("generated_tests", []),
+                test_results=result.get("test_results", []),
+                last_test_result=result.get("last_test_result"),
+                git_operation=result.get("git_operation"),
+                created_pr=result.get("created_pr"),
+                used_prompts=result.get("used_prompts", []),
+                execution_log=result.get("execution_log", []),
+                working_directory=result.get("working_directory", working_dir),
+                is_cloned_repo=result.get("is_cloned_repo", is_cloned),
+            )
+        else:
+            final_state = result
+    finally:
+        # Always cleanup cloned repos
+        if is_cloned:
+            logger.info("cleaning_up_cloned_repository", working_directory=working_dir)
+            cleanup_repository(working_dir, is_cloned)
 
     logger.info(
         "workflow_completed",
@@ -296,13 +317,30 @@ def run_direct_workflow(
     from pathlib import Path
     from ..config import get_settings
     from ..rag.go_parser import GoParser
+    from ..utils.repo_manager import get_working_directory, cleanup_repository
     from .state import CodeChange, PRInfo
     
     if not request_id:
         request_id = str(uuid.uuid4())[:8]
     
+    # Initialize working directory if not provided
     if not repo_path:
-        repo_path = str(get_settings().repo_path)
+        working_dir, is_cloned = get_working_directory(request_id)
+        repo_path = working_dir
+        logger.info(
+            "working_directory_initialized",
+            working_directory=working_dir,
+            is_cloned=is_cloned,
+            request_id=request_id,
+        )
+    else:
+        # User provided repo_path explicitly (for backward compatibility)
+        is_cloned = False
+        logger.info(
+            "using_provided_repo_path",
+            repo_path=repo_path,
+            request_id=request_id,
+        )
     
     logger.info(
         "starting_direct_workflow",
@@ -396,6 +434,8 @@ def run_direct_workflow(
         pr_url="",  # No PR in direct mode
         request_id=request_id,
         status=WorkflowStatus.IN_PROGRESS,
+        working_directory=repo_path,
+        is_cloned_repo=is_cloned,
         direct_mode=True,
         direct_source_file=source_file,
         direct_target_functions=target_functions_list,
@@ -408,36 +448,45 @@ def run_direct_workflow(
     
     # Create and run the graph
     graph = create_test_generation_graph(direct_mode=True)
-    result = graph.invoke(initial_state)
     
-    # LangGraph returns a dict, convert back to AgentState if needed
-    if isinstance(result, dict):
-        # Reconstruct AgentState from dict
-        final_state = AgentState(
-            pr_url=result.get("pr_url"),
-            request_id=result.get("request_id", request_id),
-            status=result.get("status", WorkflowStatus.FAILED),
-            current_node=result.get("current_node", ""),
-            error_message=result.get("error_message"),
-            retry_count=result.get("retry_count", 0),
-            direct_mode=result.get("direct_mode", True),
-            direct_source_file=result.get("direct_source_file", ""),
-            direct_target_functions=result.get("direct_target_functions", []),
-            comprehensive_mode=result.get("comprehensive_mode", True),
-            pr_info=result.get("pr_info"),
-            code_changes=result.get("code_changes", []),
-            rag_context=result.get("rag_context"),
-            test_plan=result.get("test_plan"),
-            generated_tests=result.get("generated_tests", []),
-            test_results=result.get("test_results", []),
-            last_test_result=result.get("last_test_result"),
-            git_operation=result.get("git_operation"),
-            created_pr=result.get("created_pr"),
-            used_prompts=result.get("used_prompts", []),
-            execution_log=result.get("execution_log", []),
-        )
-    else:
-        final_state = result
+    try:
+        result = graph.invoke(initial_state)
+        
+        # LangGraph returns a dict, convert back to AgentState if needed
+        if isinstance(result, dict):
+            # Reconstruct AgentState from dict
+            final_state = AgentState(
+                pr_url=result.get("pr_url"),
+                request_id=result.get("request_id", request_id),
+                status=result.get("status", WorkflowStatus.FAILED),
+                current_node=result.get("current_node", ""),
+                error_message=result.get("error_message"),
+                retry_count=result.get("retry_count", 0),
+                working_directory=result.get("working_directory", repo_path),
+                is_cloned_repo=result.get("is_cloned_repo", is_cloned),
+                direct_mode=result.get("direct_mode", True),
+                direct_source_file=result.get("direct_source_file", ""),
+                direct_target_functions=result.get("direct_target_functions", []),
+                comprehensive_mode=result.get("comprehensive_mode", True),
+                pr_info=result.get("pr_info"),
+                code_changes=result.get("code_changes", []),
+                rag_context=result.get("rag_context"),
+                test_plan=result.get("test_plan"),
+                generated_tests=result.get("generated_tests", []),
+                test_results=result.get("test_results", []),
+                last_test_result=result.get("last_test_result"),
+                git_operation=result.get("git_operation"),
+                created_pr=result.get("created_pr"),
+                used_prompts=result.get("used_prompts", []),
+                execution_log=result.get("execution_log", []),
+            )
+        else:
+            final_state = result
+    finally:
+        # Always cleanup cloned repos
+        if is_cloned:
+            logger.info("cleaning_up_cloned_repository", working_directory=repo_path)
+            cleanup_repository(repo_path, is_cloned)
     
     logger.info(
         "direct_workflow_completed",
